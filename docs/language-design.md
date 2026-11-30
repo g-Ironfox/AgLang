@@ -61,7 +61,7 @@ Every program has exactly one entry point with the signature `int main()`. Its r
 
 ## Source code
 
-A v0.1 program is a single UTF-8 source file containing structure and function definitions. Executable statements belong inside functions. There are no imports or top-level variables.
+A v0.1 program is a single UTF-8 source file containing optional host-module imports and structure and function definitions. Executable statements belong inside functions. There are no top-level variables.
 
 ### Names
 
@@ -72,7 +72,7 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-struct let var if else while return true false int bool str void List
+import struct let var if else while return true false int bool str void List
 ```
 
 Built-in function names `str_len` and `list_len` cannot be redeclared.
@@ -87,6 +87,15 @@ Built-in function names `str_len` and `list_len` cannot be redeclared.
 ```
 
 Block comments do not nest. Whitespace outside strings separates tokens but does not otherwise change meaning.
+
+The Python host may supply explicitly authorized modules using `run(...,
+modules={...})`. Such a program may import one by writing `import module_name;`
+before its declarations. Imports do not load arbitrary files or Python modules:
+an import succeeds only when its name was registered by the host. Imported
+structure types and host-function signatures participate in static type
+checking. Imported values are checked at runtime, and host failures terminate
+execution with an error. Module registration is not itself permission to use a
+module; the source must import it too.
 
 Variable declarations, assignments, function-call statements, returns, and structure field declarations end with `;`. Function definitions, structure definitions, and control-flow blocks do not take a trailing semicolon. Braces are required around function bodies and `if`, `else`, and `while` bodies.
 
@@ -170,6 +179,12 @@ int main() {
 ```
 
 Arguments are positional. Their number and types must match the declaration exactly. Functions cannot be overloaded, nested, stored in variables, or passed as arguments. Default arguments and named arguments are not supported.
+
+Each function declaration has a program-local ID. Static checking resolves call
+names to these IDs before execution. Source functions, imported host functions,
+and built-ins share an ID-indexed runtime function table; names are retained for
+diagnostics, not runtime dispatch or host-function interception. These internal
+IDs do not make functions first-class values and are not stable across programs.
 
 Define a function before calling it from another function. A function may call itself; mutual recursion through later declarations is not supported. Recursion is subject to the host's call-depth limit.
 
@@ -405,7 +420,7 @@ This program returns `7`. There are no built-in printing, parsing, numeric conve
 
 AgLang runs inside a host environment. The host supplies the source-loading and execution interface; this guide does not prescribe a command-line tool or installation command.
 
-Environment interaction is available only through explicitly authorized host functions. The host publishes each function's name, parameter types, return type, and behavior. Such functions are available before source declarations, cannot be redeclared, and are called using ordinary function-call syntax. Source code cannot declare or grant itself a host capability.
+Environment interaction is available only through explicitly authorized host functions. The host publishes each function's name, parameter types, return type, and behavior. Such functions become available after their module is imported, cannot be redeclared, and are called using ordinary function-call syntax. Source code cannot declare or grant itself a host capability.
 
 Host function arguments and returned values must match their published types. An unauthorized call, invalid host result, or failed host operation stops execution with an explicit error rather than supplying a default value. Host calls are not rolled back automatically: an earlier successful external operation may remain visible even if a later statement fails.
 
@@ -441,7 +456,7 @@ There are no language-level exception handlers or recovery expressions. Validate
 
 ## Language boundaries
 
-AgLang v0.1 uses a function-oriented style, not an object-oriented or purely functional model. Functions transform values; local `var` bindings and authorized host effects remain available. Higher-order functions and closures are not part of this version.
+AgLang v0.1 uses a function-oriented style, not an object-oriented or purely functional model. Functions transform values; local `var` bindings and authorized host effects remain available. Higher-order functions and closures are not part of this version. Imports are limited to host-registered modules; arbitrary source files, packages, and dynamic loading are not supported.
 
 The following features are not supported:
 
@@ -449,7 +464,7 @@ The following features are not supported:
 - Pointers, references, address arithmetic, or explicit allocation and deallocation.
 - Floating-point numbers, character values, null, tuples, enums, or union types.
 - User-defined generics, function overloading, function values, or anonymous functions.
-- Global mutable state, imports, packages, macros, or dynamic loading.
+- Global mutable state, source-file imports, packages, macros, or dynamic loading.
 - Exceptions, threads, asynchronous syntax, or unrestricted system access.
 - Implicit type conversions, compound assignments, increment/decrement, or bitwise operators.
 

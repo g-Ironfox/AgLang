@@ -4,6 +4,28 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import dataclass
+from typing import Callable, Mapping
+
+
+@dataclass(frozen=True)
+class HostFunction:
+    """A typed function implemented by the embedding host."""
+    params: tuple[Type, ...]
+    returns: Type
+    implementation: Callable[..., object]
+
+
+@dataclass(frozen=True)
+class HostModule:
+    """Types and functions explicitly made available to AgLang programs."""
+    structs: Mapping[str, Mapping[str, Type]]
+    functions: Mapping[str, HostFunction]
+
+
+@dataclass(frozen=True)
+class HostStruct:
+    name: str
+    fields: dict[str, object]
 
 
 class AgError(Exception):
@@ -73,7 +95,7 @@ def lex(source: str) -> list[Token]:
             j = i
             while i < len(source) and source[i].isascii() and (source[i].isalnum() or source[i] == "_"): i += 1; col += 1
             word = source[j:i]
-            tokens.append(Token(word if word in {"struct", "let", "var", "if", "else", "while", "return", "true", "false"} else "id", word, ln, cl)); continue
+            tokens.append(Token(word if word in {"import", "struct", "let", "var", "if", "else", "while", "return", "true", "false"} else "id", word, ln, cl)); continue
         if c in "0123456789":
             # 处理整数
             j = i
@@ -97,6 +119,7 @@ class Expr:
     value: object = None
     children: list[Expr] | None = None
     line: int = 1
+    function_id: int | None = None
 
 
 @dataclass
@@ -115,8 +138,21 @@ class Type:
     def __str__(self): return f"List<{self.element}>" if self.name == "List" else self.name
 
 
+@dataclass(frozen=True)
+class Function:
+    id: int
+    name: str
+    returns: Type
+    params: tuple[tuple[Type, str], ...]
+    body: Stmt | None = None
+    implementation: Callable[..., object] | None = None
+    builtin: bool = False
+
+
 class Parser:
-    def __init__(self, source: str): self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "str", "void"}
+    def __init__(self, source: str, modules=None):
+        self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "str", "void"}
+        self.modules = modules or {}; self.imported_modules = set()
     @property
     def t(self): return self.ts[self.i]
     def take(self, kind=None):
@@ -141,8 +177,35 @@ class Parser:
         if n not in self.known_types: raise AgError(f"{token.line}:{token.col}: type {n} must be declared before use")
         return Type(n)
     def program(self):
-        structs, funcs = {}, {}
+        structs = {}
+        funcs = {
+            "str_len": Function(0, "str_len", Type("int"), ((Type("str"), "value"),),
+                                implementation=lambda value: len(value.encode("utf-8")), builtin=True),
+            "list_len": Function(1, "list_len", Type("int"), ((Type("List"), "value"),),
+                                 implementation=len, builtin=True),
+        }
         while self.t.kind != "eof":
+            if self.accept("import"):
+                module = self.take("id").value; self.take(";")
+                if module not in self.modules: raise AgError(f"unknown host module {module}")
+                if module in self.imported_modules: raise AgError(f"duplicate import {module}")
+                self.imported_modules.add(module)
+                for name, fields in self.modules[module].structs.items():
+                    self.export_name(name)
+                    if name in structs or name in funcs: raise AgError(f"duplicate declaration {name}")
+                    for field, ty in fields.items():
+                        self.export_name(field)
+                        element = ty.element if ty.name == "List" else ty
+                        if element is None or element.name not in self.known_types - {"void"}:
+                            raise AgError(f"host structure {name} field {field} uses an undeclared type")
+                    structs[name] = dict(fields); self.known_types.add(name)
+                for name, function in self.modules[module].functions.items():
+                    self.export_name(name)
+                    if name in funcs or name in structs or name in ("str_len", "list_len"): raise AgError(f"duplicate declaration {name}")
+                    params = tuple((ty, f"arg{i}") for i, ty in enumerate(function.params))
+                    funcs[name] = Function(len(funcs), name, function.returns, params,
+                                           implementation=function.implementation)
+                continue
             if self.accept("struct"):
                 n = self.name(); self.take("{"); fields = {}
                 while self.t.kind != "}":
@@ -162,10 +225,16 @@ class Parser:
                 self.take(")"); body = self.block()
                 body.value = (set(funcs) | {n}, set(structs))
                 if n in funcs or n in structs or n in ("str_len", "list_len"): raise AgError(f"duplicate declaration {n}")
-                funcs[n] = (rt, params, body)
-        if "main" not in funcs or funcs["main"][0] != Type("int") or funcs["main"][1]:
+                funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body)
+        if "main" not in funcs or funcs["main"].returns != Type("int") or funcs["main"].params or funcs["main"].body is None:
             raise AgError("program must define int main()")
         return structs, funcs
+    @staticmethod
+    def export_name(name):
+        if not name.isascii() or not name.isidentifier() or name in {
+            "import", "struct", "let", "var", "if", "else", "while", "return",
+            "true", "false", "int", "bool", "str", "void", "List", "str_len", "list_len", "main"
+        }: raise AgError(f"invalid host export name {name}")
     def block(self):
         start = self.take("{"); out = []
         while self.t.kind != "}": out.append(self.statement())
@@ -246,7 +315,8 @@ class Parser:
 
 class Interpreter:
     def __init__(self, structs, funcs):
-        self.structs=structs; self.funcs=funcs; self.steps=0; self.depth=0; self.allocated=0
+        self.structs=structs; self.steps=0; self.depth=0; self.allocated=0
+        self.functions = {function.id: function for function in funcs.values()}
     def tick(self, line):
         self.steps += 1
         if self.steps > 1_000_000: raise AgError(f"line {line}: execution limit exceeded")
@@ -255,20 +325,29 @@ class Interpreter:
         self.steps += size
         if size > 1_000_000 or self.allocated > 8_000_000 or self.steps > 1_000_000:
             raise AgError("resource limit exceeded: aggregate allocation or execution work")
-    def call(self, name, args):
-        if name == "str_len":
-            if len(args)!=1 or not isinstance(args[0],str): raise AgError("str_len expects one string")
-            return len(args[0].encode("utf-8"))
-        if name == "list_len":
-            if len(args)!=1 or not isinstance(args[0],list): raise AgError("list_len expects one list")
-            return len(args[0])
-        if name not in self.funcs: raise AgError(f"unknown function {name}")
-        rt, params, body = self.funcs[name]
-        if len(args)!=len(params): raise AgError(f"{name} expects {len(params)} arguments")
+    def call(self, function_id: int, args):
+        if function_id not in self.functions: raise AgError(f"unbound function ID {function_id}")
+        function = self.functions[function_id]
+        name, rt, params, body = function.name, function.returns, function.params, function.body
+        if len(args) != len(params): raise AgError(f"{name} expects {len(params)} arguments")
+        if function.builtin:
+            if function.implementation is None: raise AgError(f"function {name} has no implementation")
+            return function.implementation(*args)
+        for (ty, _), value in zip(params, args): self.check_value(ty, value)
+        if function.implementation is not None:
+            try:
+                result = function.implementation(*(self.host_value(value) for value in args))
+            except AgError:
+                raise
+            except Exception as exc:
+                raise AgError(f"host function {name} failed ({type(exc).__name__})") from exc
+            result = self.language_value(result)
+            self.check_value(rt, result)
+            return result
+        if body is None: raise AgError(f"function {name} has no implementation")
         env=[{}]
         for (ty,pn), val in zip(params,args): env[0][pn]=[val,False,ty]
         if self.depth >= 64: raise AgError("resource limit exceeded: maximum call depth (64)")
-        for (ty,_),val in zip(params,args): self.check_value(ty,val)
         self.depth += 1
         try:
             return self.call_body(name, rt, body, env)
@@ -314,17 +393,18 @@ class Interpreter:
             return (e.value, vals)
         if e.op == "field":
             obj=self.eval(e.children[0],env)
-            if not (isinstance(obj,tuple) and len(obj)==2): raise AgError("field access on non-structure")
-            if e.value not in obj[1]: raise AgError(f"unknown field {e.value}")
-            return obj[1][e.value]
+            fields = obj[1] if isinstance(obj, tuple) and len(obj)==2 else None
+            if fields is None: raise AgError("field access on non-structure")
+            if e.value not in fields: raise AgError(f"unknown field {e.value}")
+            return fields[e.value]
         if e.op == "index":
             vals=self.eval(e.children[0],env); idx=self.eval(e.children[1],env)
             if not isinstance(idx,int) or isinstance(idx,bool): raise AgError("list index must be int")
             if not isinstance(vals,list) or idx<0 or idx>=len(vals): raise AgError("list index out of range")
             return vals[idx]
         if e.op == "call":
-            if e.value.op != "name": raise AgError("invalid function call")
-            return self.call(e.value.value,[self.eval(x,env) for x in e.children])
+            if e.function_id is None: raise AgError("unbound function call")
+            return self.call(e.function_id,[self.eval(x,env) for x in e.children])
         if e.op == "unary":
             v=self.eval(e.children[0],env)
             if e.value == "!":
@@ -396,12 +476,36 @@ class Interpreter:
     def check_value(self,ty,v):
         valid = {"int":lambda:isinstance(v,int) and not isinstance(v,bool),"bool":lambda:isinstance(v,bool),"str":lambda:isinstance(v,str)}
         if ty.name in valid and not valid[ty.name](): raise AgError(f"expected {ty}")
+        if ty.name == "int": self.checked(v)
+        if ty.name == "void" and v is not None: raise AgError("expected void")
         if ty.name=="List":
             if not isinstance(v,list): raise AgError(f"expected {ty}")
             for x in v:
                 self.tick(1)
                 self.check_value(ty.element,x)
-        if ty.name in self.structs and not (isinstance(v,tuple) and v[0]==ty.name): raise AgError(f"expected {ty}")
+        if ty.name in self.structs:
+            if not (isinstance(v,tuple) and len(v)==2 and v[0]==ty.name and isinstance(v[1],dict)):
+                raise AgError(f"expected {ty}")
+            if set(v[1]) != set(self.structs[ty.name]): raise AgError(f"invalid fields for {ty}")
+            for field, field_type in self.structs[ty.name].items():
+                self.tick(1); self.check_value(field_type,v[1][field])
+    def host_value(self, value):
+        self.tick(1)
+        if isinstance(value, tuple):
+            return HostStruct(value[0], {key: self.host_value(item) for key, item in value[1].items()})
+        if isinstance(value, list): return [self.host_value(item) for item in value]
+        return value
+    def language_value(self, value):
+        self.tick(1)
+        if isinstance(value, HostStruct):
+            self.allocate(len(value.fields))
+            return (value.name, {key: self.language_value(item) for key, item in value.fields.items()})
+        if isinstance(value, list):
+            self.allocate(len(value))
+            return [self.language_value(item) for item in value]
+        if isinstance(value, str): self.allocate(len(value.encode("utf-8")))
+        elif value is not None and type(value) not in (int, bool): raise AgError("unsupported host result")
+        return value
 
 
 class Return(Exception):
@@ -414,7 +518,13 @@ class Checker:
     def check(self):
         for name, fields in self.structs.items():
             for ty in fields.values(): self.type_exists(ty)
-        for name, (rt, params, body) in self.funcs.items():
+        for name, function in self.funcs.items():
+            if function.builtin: continue
+            rt, params, body = function.returns, function.params, function.body
+            if body is None:
+                self.type_exists(rt, allow_void=True)
+                for ty, _ in params: self.type_exists(ty)
+                continue
             self.line = body.line
             self.visible_funcs, self.visible_structs = body.value
             self.type_exists(rt, allow_void=True)
@@ -497,11 +607,14 @@ class Checker:
             if n in ("str_len","list_len"):
                 ok=len(args)==1 and (args[0].name==("str" if n=="str_len" else "List"))
                 if not ok: raise AgError(f"line {e.line}: invalid arguments to {n}")
+                e.function_id = self.funcs[n].id
                 return Type("int")
             if n not in self.visible_funcs: raise AgError(f"line {e.line}: function {n} must be declared before use")
-            rt,params,_=self.funcs[n]
+            function = self.funcs[n]
+            rt,params=function.returns,function.params
             if len(args)!=len(params): raise AgError(f"line {e.line}: wrong argument count for {n}")
             for actual,(expected,_) in zip(args,params): self.same(expected,actual,e.line)
+            e.function_id = function.id
             return rt
         if e.op=="unary":
             t=self.expr(e.children[0],env); want=Type("bool") if e.value=="!" else Type("int"); self.same(want,t,e.line); return want
@@ -521,20 +634,20 @@ class Checker:
         return ty.name in self.structs and all(self.comparable(t) for t in self.structs[ty.name].values())
 
 
-def run(source: str) -> int:
+def run(source: str, *, modules: Mapping[str, HostModule] | None = None) -> int:
     """Parse, check the entire program, then execute its main function."""
     phase = "lexical"
     parser = checker = None
     try:
         if len(source) > 1_000_000: raise AgError("line 1: source exceeds 1,000,000 characters")
-        parser = Parser(source)
+        parser = Parser(source, modules)
         phase = "syntax"
         structs, funcs = parser.program()
         phase = "static semantic"
         checker = Checker(structs, funcs)
         checker.check()
         phase = "runtime"
-        return Interpreter(structs, funcs).call("main", [])
+        return Interpreter(structs, funcs).call(funcs["main"].id, [])
     except AgError as exc:
         line = checker.line if checker else parser.t.line if parser else 1
         raise AgError(f"{phase} error (near line {line}): {exc}") from None

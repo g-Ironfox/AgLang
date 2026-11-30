@@ -17,7 +17,7 @@ Read the [AgLang User Guide](docs/language-design.md) for syntax, types, functio
 
 ## Python interpreter
 
-Requires Python 3.10 or later; no third-party dependencies are needed.
+Requires Python 3.10 or later; the core interpreter has no third-party dependencies.
 Save a UTF-8 program with the `.ag` extension and define `int main()`:
 
 ```c
@@ -38,8 +38,9 @@ arguments exit with status 2.
 
 The implementation supports the guide's primitive types, structures, immutable
 lists, functions, lexical scopes, control flow, checked 64-bit arithmetic, and
-length built-ins. It does not expose external host capabilities. The Python API
-is `aglang.run(source)`, returning an integer or raising `aglang.AgError`.
+length built-ins. External host capabilities require explicit module registration
+and import. The Python API is `aglang.run(source, modules=...)`, returning an
+integer or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
 This reference implementation limits source size to 1,000,000 characters, call
 depth to 64, execution work to 1,000,000 units, individual aggregate allocation
@@ -49,6 +50,77 @@ slots. These are conservative logical budgets, not an operating-system memory
 quota or a process-isolation boundary. Deep syntax/value nesting may also reach
 Python's recursion limit and is reported as a resource error. Run untrusted
 input in an independently isolated process when hard isolation is required.
+
+### Optional host modules and DeepSeek
+
+External capabilities are explicitly supplied by the Python host, not available
+to AgLang source by default. The optional `aglang_llm` module exports the two
+importable structures `LLMConfig` and `LLMMessage`, and the function `llm_chat`.
+It uses the OpenAI-compatible, non-streaming Chat Completions endpoint via
+`requests`. Install its separate dependency with
+`python -m pip install -r requirements-llm.txt`.
+
+The host supplies the API key and decides whether to grant the capability:
+
+For command-line use, run the optional LLM host entry point (PowerShell):
+
+```powershell
+$env:DEEPSEEK_API_KEY = "your-api-key"
+python -m aglang_llm examples\llm.ag
+```
+
+This entry point registers `llm` explicitly. Running the same example with
+`python aglang.py examples\llm.ag` does not register it and reports
+`unknown host module llm`. Use `--base-url` on the LLM entry point to select
+another OpenAI-compatible endpoint. The key is read from the environment,
+not a command-line argument. Ordinary programs still use `python aglang.py`.
+
+For Python embedding, register the module explicitly:
+
+```python
+import os
+
+from aglang import run
+from aglang_llm import create_llm_module
+
+with open("examples/llm.ag", encoding="utf-8") as source:
+    result = run(source.read(), modules={
+        "llm": create_llm_module(os.environ["DEEPSEEK_API_KEY"]),
+    })
+print(result)  # Number of UTF-8 bytes in the returned text.
+```
+
+The example uses `deepseek-flash`. `llm_chat` returns the first choice's text;
+HTTP failures, timeouts, malformed responses, and oversized responses raise
+`AgError`. Configure `timeout`, `max_response_bytes`, and `base_url` when
+creating the module. No request is sent unless the program imports `llm` and
+the host registers that module. The API key never appears in AgLang source or
+error messages. Network access still needs to be restricted by the embedding
+application when running untrusted programs.
+
+Other host modules can use `HostModule`, `HostFunction`, and `Type`, then be
+passed to `run(..., modules={"name": module})`. Imported declarations undergo
+the same static type checks as AgLang declarations; host arguments and return
+values are validated at the call boundary.
+
+Imports register declarations with unique function IDs within each program.
+Static checking binds every call to its declaration's ID, including built-ins.
+Execution dispatches through one ID-indexed function table to an AgLang body
+or a Python implementation; host functions do not intercept calls by name.
+IDs are internal to one parsed program, not persistent module identifiers.
+
+Each `HostFunction` declares a tuple of parameter `Type` objects, a return
+`Type`, and a Python callable. Structure declarations in `HostModule.structs`
+are ordered: fields may reference primitives and previously declared structures.
+The callable receives structures as `HostStruct(name, fields)` and lists as
+Python lists; return values use the same representation (`None` for `void`).
+Arguments and results are copied at the boundary, preserving AgLang value
+semantics. Host callbacks are trusted code, not isolated by the interpreter.
+Their internal work and external effects require host-enforced budgets;
+`requests` timeouts bound network inactivity, not total execution time. No
+automatic retry or rollback is performed. The default CLI does not register
+any modules: use `python -m aglang_llm` or the Python embedding API to run
+the LLM example.
 
 Run the regression tests:
 
