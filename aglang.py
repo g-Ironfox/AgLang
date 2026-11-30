@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass
 from typing import Callable, Mapping
@@ -226,8 +227,10 @@ class Parser:
                 body.value = (set(funcs) | {n}, set(structs))
                 if n in funcs or n in structs or n in ("str_len", "list_len"): raise AgError(f"duplicate declaration {n}")
                 funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body)
-        if "main" not in funcs or funcs["main"].returns != Type("int") or funcs["main"].params or funcs["main"].body is None:
-            raise AgError("program must define int main()")
+        if "main" not in funcs or funcs["main"].body is None:
+            raise AgError("program must define main()")
+        if len(funcs["main"].params) > 1 or funcs["main"].returns == Type("void"):
+            raise AgError("main must return a value and accept zero or one input parameter")
         return structs, funcs
     @staticmethod
     def export_name(name):
@@ -507,6 +510,35 @@ class Interpreter:
         elif value is not None and type(value) not in (int, bool): raise AgError("unsupported host result")
         return value
 
+    def input_value(self, ty, value, path="input"):
+        self.tick(1)
+        if ty.name in self.structs:
+            if type(value) is not dict: raise AgError(f"{path}: expected {ty} object")
+            fields = self.structs[ty.name]
+            if set(value) != set(fields):
+                raise AgError(f"{path}: expected fields {', '.join(fields)} for {ty}")
+            self.allocate(len(fields))
+            return (ty.name, {name: self.input_value(field_type, value[name], f"{path}.{name}")
+                              for name, field_type in fields.items()})
+        if ty.name == "List":
+            if type(value) is not list: raise AgError(f"{path}: expected {ty}")
+            self.allocate(len(value))
+            return [self.input_value(ty.element, item, f"{path}[{index}]")
+                    for index, item in enumerate(value)]
+        expected = {"int": int, "bool": bool, "str": str}[ty.name]
+        if type(value) is not expected: raise AgError(f"{path}: expected {ty}")
+        try:
+            return self.language_value(value) if ty.name == "str" else self.checked(value) if ty.name == "int" else value
+        except AgError as exc:
+            raise AgError(f"{path}: {exc}") from None
+
+    def output_value(self, value):
+        self.tick(1)
+        if isinstance(value, tuple):
+            return {name: self.output_value(item) for name, item in value[1].items()}
+        if isinstance(value, list): return [self.output_value(item) for item in value]
+        return value
+
 
 class Return(Exception):
     def __init__(self,value): self.value=value
@@ -634,8 +666,12 @@ class Checker:
         return ty.name in self.structs and all(self.comparable(t) for t in self.structs[ty.name].values())
 
 
-def run(source: str, *, modules: Mapping[str, HostModule] | None = None) -> int:
-    """Parse, check the entire program, then execute its main function."""
+_NO_INPUT = object()
+
+
+def run(source: str, *, input: object = _NO_INPUT,
+        modules: Mapping[str, HostModule] | None = None) -> object:
+    """Execute one step; structures cross the entry boundary as dictionaries."""
     phase = "lexical"
     parser = checker = None
     try:
@@ -647,7 +683,12 @@ def run(source: str, *, modules: Mapping[str, HostModule] | None = None) -> int:
         checker = Checker(structs, funcs)
         checker.check()
         phase = "runtime"
-        return Interpreter(structs, funcs).call(funcs["main"].id, [])
+        interpreter = Interpreter(structs, funcs)
+        entry = funcs["main"]
+        if bool(entry.params) != (input is not _NO_INPUT):
+            raise AgError("main requires input" if entry.params else "main does not accept input")
+        args = [interpreter.input_value(entry.params[0][0], input)] if entry.params else []
+        return interpreter.output_value(interpreter.call(entry.id, args))
     except AgError as exc:
         line = checker.line if checker else parser.t.line if parser else 1
         raise AgError(f"{phase} error (near line {line}): {exc}") from None
@@ -655,16 +696,40 @@ def run(source: str, *, modules: Mapping[str, HostModule] | None = None) -> int:
         raise AgError(f"{phase} resource error: source or value nesting is too deep") from None
 
 
+def read_input(path):
+    """Read a bounded JSON value, with '-' selecting standard input."""
+    if path == "-":
+        text = sys.stdin.read(1_000_001)
+    else:
+        with open(path, "r", encoding="utf-8") as stream:
+            text = stream.read(1_000_001)
+    if len(text) > 1_000_000: raise AgError("input exceeds 1,000,000 characters")
+    def object_fields(pairs):
+        result = {}
+        for name, value in pairs:
+            if name in result: raise AgError(f"duplicate input field {name}")
+            result[name] = value
+        return result
+    def invalid_constant(value):
+        raise AgError(f"invalid JSON constant {value}")
+    try:
+        return json.loads(text, object_pairs_hook=object_fields, parse_constant=invalid_constant)
+    except (ValueError, RecursionError) as exc:
+        raise AgError(f"invalid JSON input: {exc}") from None
+
+
 def main():
     parser=argparse.ArgumentParser(description="Run an AgLang .ag source file")
     parser.add_argument("file", help="AgLang source file (.ag)")
+    parser.add_argument("--input", metavar="JSON_FILE", help="input JSON file, or - for stdin")
     args=parser.parse_args()
     if not args.file.endswith(".ag"):
         parser.error("source files must use the .ag extension")
     try:
         with open(args.file,"r",encoding="utf-8") as f: source=f.read()
-        result=run(source)
-        print(result)
+        kwargs = {} if args.input is None else {"input": read_input(args.input)}
+        result=run(source, **kwargs)
+        print(json.dumps(result, ensure_ascii=True))
         return 0
     except (AgError, OSError, UnicodeError) as exc:
         print(f"AgLang error: {exc}",file=sys.stderr)

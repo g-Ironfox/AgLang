@@ -23,8 +23,18 @@ AgLang 致力于降低智能体决策逻辑的复杂度，使智能体演化更�
 python aglang.py examples\energy.ag
 ```
 
-源文件使用 `.ag` 后缀，入口为 `int main()`。上述示例输出 `70`。
-解释器先检查整个程序，再执行并输出 `main()` 的整数返回值；成功时进程退出码为 0，
+源文件使用 `.ag` 后缀，兼容原有的 `int main()` 入口。上述示例输出 `70`。
+入口也可接受一个参数并返回任意非 `void` 值，例如 `State main(State state)`。
+Python 使用 `run(source, input=state)` 调用，结构体在入口边界以字典传递和返回，
+列表以列表传递；字段、类型、整数范围及资源预算都会校验，不会隐式转换。
+外部循环负责保存和回灌状态，也可以在 step 之间注入观测。
+
+```powershell
+python aglang.py examples\state.ag --input examples\state.json
+```
+
+该命令输出 `{"energy": 70, "visited": [1, 2, 3]}`；`--input -` 从标准输入读取 JSON。
+解释器先检查整个程序，再执行并以 JSON 输出 `main()` 的返回值；成功时进程退出码为 0，
 语言错误或文件读取失败时向标准错误输出诊断并以 1 退出。
 
 运行测试：

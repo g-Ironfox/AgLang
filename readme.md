@@ -31,7 +31,7 @@ python aglang.py examples\energy.ag
 ```
 
 The included example prints `70`. The interpreter checks the entire program
-before execution and prints only the integer returned by `main()` to stdout.
+before execution and prints only the JSON value returned by `main()` to stdout.
 A successful run exits with status 0 (not the AgLang return value); language
 and file errors go to stderr and exit with status 1. Invalid command-line
 arguments exit with status 2.
@@ -40,7 +40,42 @@ The implementation supports the guide's primitive types, structures, immutable
 lists, functions, lexical scopes, control flow, checked 64-bit arithmetic, and
 length built-ins. External host capabilities require explicit module registration
 and import. The Python API is `aglang.run(source, modules=...)`, returning an
-integer or raising `aglang.AgError`; `modules` is optional and keyword-only.
+entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
+
+### Structured state operators
+
+An entry point may accept zero or one parameter and return any non-`void`
+value. Existing `int main()` programs remain unchanged. A state operator can
+declare `State main(State state)`; the host owns the loop and stores or injects
+state between calls. Input/output types may differ, for example to separate
+observations, persistent state, and pending actions.
+
+```python
+from pathlib import Path
+from aglang import run
+
+source = Path("examples/state.ag").read_text(encoding="utf-8")
+state = {"energy": 80, "visited": [1, 2, 3]}
+state = run(source, input=state)  # energy: 70
+state = run(source, input=state)  # energy: 60
+```
+
+Structures use plain dictionaries recursively at the entry boundary. Values
+are copied and checked against the declared types, including exact fields,
+64-bit integer ranges, and existing resource budgets. Omitting required input
+or supplying input to a parameterless entry is an error. Host callbacks keep
+their existing `HostStruct` representation.
+
+```powershell
+python aglang.py examples\state.ag --input examples\state.json
+Get-Content examples\state.json -Raw | python aglang.py examples\state.ag --input -
+```
+
+Both commands print `{"energy": 70, "visited": [1, 2, 3]}`. JSON input is
+limited to 1,000,000 characters and rejects duplicate keys and nonstandard
+constants. `python -m aglang_llm` also supports `--input` with the same semantics.
+No scheduler or tool protocol is implicitly installed; authorized host modules
+remain the way to interact with the environment during a step.
 
 This reference implementation limits source size to 1,000,000 characters, call
 depth to 64, execution work to 1,000,000 units, individual aggregate allocation

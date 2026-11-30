@@ -1,0 +1,11 @@
+struct AgentState {
+    int energy;
+    List<int> visited;
+}
+
+AgentState main(AgentState state) {
+    return AgentState {
+        energy: state.energy - 10,
+        visited: state.visited
+    };
+}

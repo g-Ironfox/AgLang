@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 
-from aglang import AgError, run
+from aglang import AgError, read_input, run
 
 
 ROOT = Path(__file__).resolve().parent
@@ -56,6 +56,87 @@ class InterpreterTests(unittest.TestCase):
                 return 0;
             }
         '''), 3)
+
+    def test_state_entry_structured_input_output(self):
+        source = '''struct State { int energy; List<int> visited; }
+            State main(State state) {
+                return State { energy: state.energy - 10, visited: state.visited };
+            }'''
+        initial = {"energy": 80, "visited": [1, 2, 3]}
+        self.assertEqual(run(source, input=initial), {"energy": 70, "visited": [1, 2, 3]})
+        self.assertEqual(initial, {"energy": 80, "visited": [1, 2, 3]})
+
+    def test_state_entry_rejects_invalid_input_and_signatures(self):
+        source = 'struct State { int energy; } State main(State state) { return state; }'
+        for value in [{}, {"energy": True}, {"energy": 1, "extra": 2}, {"energy": 2**63}]:
+            with self.subTest(value=value), self.assertRaises(AgError):
+                run(source, input=value)
+        with self.assertRaisesRegex(AgError, "requires input"):
+            run(source)
+        with self.assertRaisesRegex(AgError, "does not accept input"):
+            run('int main() { return 0; }', input={})
+        for invalid in ['void main() {}', 'int main(int a, int b) { return a; }']:
+            with self.subTest(invalid=invalid), self.assertRaises(AgError): run(invalid)
+
+    def test_json_input_parser_rejects_duplicate_fields_and_constants(self):
+        for value in ['{"x": 1, "x": 2}', '{"x": NaN}']:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False) as stream:
+                stream.write(value)
+                path = stream.name
+            try:
+                with self.subTest(value=value), self.assertRaises(AgError): read_input(path)
+            finally:
+                Path(path).unlink()
+
+    def test_entry_types_nested_values_and_round_trip(self):
+        source = '''struct Message { str content; bool done; }
+            struct State { List<Message> trajectory; }
+            State main(State state) { return state; }'''
+        state = {"trajectory": [{"content": "hello", "done": False}]}
+        first = run(source, input=state)
+        self.assertEqual(run(source, input=first), state)
+        first["trajectory"][0]["content"] = "changed"
+        self.assertEqual(state["trajectory"][0]["content"], "hello")
+        with self.assertRaisesRegex(AgError, r"input.trajectory\[0\].done"):
+            run(source, input={"trajectory": [{"content": "hello", "done": 1}]})
+        for ty, value in [("bool", True), ("str", "hello"), ("int", 9), ("List<int>", [1, 2])]:
+            with self.subTest(ty=ty):
+                self.assertEqual(run(f'{ty} main({ty} value) {{ return value; }}', input=value), value)
+        self.assertEqual(run('bool main() { return true; }'), True)
+        with self.assertRaises(AgError): run('int main(int value) { return value; }', input=None)
+        with self.assertRaisesRegex(AgError, 'limit'):
+            run('str main(str value) { return value; }', input="x" * 1_000_001)
+
+    def test_entry_nested_struct_fields_round_trip_and_validation(self):
+        source = '''struct Position { int x; int y; }
+            struct Agent { str name; Position position; }
+            struct State { Agent agent; }
+            State main(State state) { return state; }'''
+        state = {"agent": {"name": "Ada", "position": {"x": 4, "y": 9}}}
+        self.assertEqual(run(source, input=state), state)
+        with self.assertRaisesRegex(AgError, r"input.agent.position.y: expected int"):
+            run(source, input={"agent": {"name": "Ada", "position": {"x": 4, "y": True}}})
+        with self.assertRaisesRegex(AgError, r"input.agent.position: expected fields x, y"):
+            run(source, input={"agent": {"name": "Ada", "position": {"x": 4}}})
+
+    def test_cli_structured_state_json(self):
+        result = subprocess.run([sys.executable, str(ROOT / 'aglang.py'),
+                                 str(ROOT / 'examples' / 'state.ag'), '--input',
+                                 str(ROOT / 'examples' / 'state.json')],
+                                capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, '{"energy": 70, "visited": [1, 2, 3]}\n', ''))
+        second = subprocess.run([sys.executable, str(ROOT / 'aglang.py'),
+                                 str(ROOT / 'examples' / 'state.ag'), '--input', '-'],
+                                input=result.stdout, capture_output=True, text=True)
+        self.assertEqual((second.returncode, second.stdout, second.stderr),
+                         (0, '{"energy": 60, "visited": [1, 2, 3]}\n', ''))
+        invalid = subprocess.run([sys.executable, str(ROOT / 'aglang.py'),
+                                  str(ROOT / 'examples' / 'state.ag'), '--input', '-'],
+                                 input='{"energy":true,"visited":[]}', capture_output=True, text=True)
+        self.assertEqual(invalid.returncode, 1)
+        self.assertEqual(invalid.stdout, '')
+        self.assertIn('input.energy: expected int', invalid.stderr)
 
     def test_static_errors_even_in_unexecuted_code(self):
         programs = [

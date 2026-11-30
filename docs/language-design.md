@@ -57,7 +57,37 @@ int main() {
 
 The program returns `70` to its host. `spend_energy` returns a new state; it does not change the argument supplied by its caller.
 
-Every program has exactly one entry point with the signature `int main()`. Its return value is the program's integer result, not necessarily an operating-system process exit status. The host determines how to present that result.
+Every program has exactly one `main` entry point. It accepts zero or one
+parameter and must return a non-`void` value. Existing `int main()` programs
+remain valid. A decision operator can instead transform structured state:
+
+```c
+struct State { int energy; }
+
+State main(State state) {
+    return State { energy: state.energy - 10 };
+}
+```
+
+Input and output types need not be identical. Both may be any supported value
+type. The host owns scheduling and persistence; each invocation starts a fresh
+interpreter. The host can feed returned state into the next invocation or inject
+observations between steps. Authorized host calls within a step remain supported;
+external effects are not automatically rolled back or made deterministic.
+
+Use `run(source, input=value)` in Python. Structures cross this entry boundary
+as dictionaries (including nested structures), lists as lists, and primitives
+as matching Python types. Every field is required; unknown fields, nulls,
+implicit conversions, Boolean values for integer fields, and out-of-range
+integers are rejected. Input and output are copied, with boundary work and
+input allocations charged to the existing budgets. This differs from host
+callbacks, which continue using named `HostStruct` values.
+
+The CLI accepts `--input FILE` or `--input -` for JSON on standard input and
+prints the return value as JSON. Input text is limited to 1,000,000 characters;
+duplicate object keys and nonstandard JSON constants are rejected. A parameter
+requires input; a parameterless entry rejects supplied input. The return value
+is program data, not an operating-system process exit status.
 
 ## Source code
 
