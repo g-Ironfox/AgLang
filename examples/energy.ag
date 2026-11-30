@@ -1,0 +1,27 @@
+struct AgentState {
+    int energy;
+    List<int> visited;
+}
+
+int clamp_energy(int value) {
+    if (value < 0) {
+        return 0;
+    }
+    if (value > 100) {
+        return 100;
+    }
+    return value;
+}
+
+AgentState spend_energy(AgentState state, int cost) {
+    return AgentState {
+        energy: clamp_energy(state.energy - cost),
+        visited: state.visited
+    };
+}
+
+int main() {
+    let state: AgentState = AgentState {energy: 80, visited: [1, 2, 3]};
+    let next: AgentState = spend_energy(state, 10);
+    return next.energy;
+}
