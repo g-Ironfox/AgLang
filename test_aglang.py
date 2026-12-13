@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 
 class InterpreterTests(unittest.TestCase):
     def test_guide_program(self):
-        self.assertEqual(run((ROOT / "examples" / "energy.ag").read_text(encoding="utf-8")), 70)
+        self.assertEqual(run((ROOT / "examples" / "basics" / "energy.ag").read_text(encoding="utf-8")), 70)
 
     def test_arithmetic(self):
         for expression, expected in [("2 + 3 * 4", 14), ("-7 / 3", -2),
@@ -178,7 +178,7 @@ class InterpreterTests(unittest.TestCase):
 
     def test_cli(self):
         result = subprocess.run([sys.executable, str(ROOT / 'aglang.py'),
-                                 str(ROOT / 'examples' / 'energy.ag')], capture_output=True, text=True)
+                                 str(ROOT / 'examples' / 'basics' / 'energy.ag')], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '70\n', ''))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'bad.ag'

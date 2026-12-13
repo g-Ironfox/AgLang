@@ -1,0 +1,98 @@
+"""Run a bounded ReAct loop in AgLang with a scripted or live model."""
+import argparse
+import json
+import os
+from pathlib import Path
+
+from aglang import AgError, HostFunction, HostModule, Type, run
+
+
+def scripted_model(messages):
+    observations = [m["content"] for m in messages if m["content"].startswith("Observation: ")]
+    if not observations:
+        step = {"action": "lookup", "argument": "hours"}
+    elif len(observations) == 1:
+        step = {"action": "lookup", "argument": "price"}
+    else:
+        facts = " ".join(item.removeprefix("Observation: ") for item in observations)
+        step = {"action": "finish", "argument": facts}
+    return json.dumps(step)
+
+
+def create_react_module(model=scripted_model, *, report=print):
+    text = Type("str")
+    def next_step(question, history, count):
+        messages = [
+            {"role": "system", "content": (
+                'Reply with one raw JSON object: {"action":"lookup","argument":"hours"}'
+                ' (lookup accepts hours or price), or '
+                '{"action":"finish","argument":"your answer"}. '
+                'Use tool observations to answer. You have at most three turns.'
+            )},
+            {"role": "user", "content": question},
+        ]
+        for turn in history[:count]:
+            messages.extend([
+                {"role": "assistant", "content": json.dumps({
+                    "action": "lookup", "argument": turn["argument"],
+                })},
+                {"role": "user", "content": "Observation: " + turn["observation"]},
+            ])
+        reply = model(messages)
+        try:
+            step = json.loads(reply)
+        except (TypeError, ValueError):
+            raise AgError("ReAct model did not return a JSON action") from None
+        if (not isinstance(step, dict) or step.keys() != {"action", "argument"}
+                or not isinstance(step["action"], str) or not step["action"].strip()
+                or not isinstance(step["argument"], str) or not step["argument"].strip()):
+            raise AgError("ReAct action must have nonempty action and argument strings")
+        return step
+
+    def lookup(key):
+        return {
+            "hours": "The museum is open Tuesday from 10:00 to 17:00.",
+            "price": "Entry costs $8.",
+        }.get(key, "Unknown key. Use hours or price.")
+
+    return HostModule(
+        structs={
+            "ReactStep": {"action": text, "argument": text},
+            "ReactTurn": {"argument": text, "observation": text},
+        },
+        functions={
+            "next_step": HostFunction((text, Type("List", Type("ReactTurn")), Type("int")),
+                                      Type("ReactStep"), next_step),
+            "lookup": HostFunction((text,), text, lookup),
+            "report": HostFunction((text, text), Type("void"),
+                                   lambda label, value: report(f"{label}: {value}")),
+        },
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", action="store_true", help="use the existing LLM host")
+    parser.add_argument("--model", default="deepseek-flash")
+    args = parser.parse_args()
+    model = scripted_model
+    try:
+        if args.live:
+            key = os.environ.get("DEEPSEEK_API_KEY")
+            if not key:
+                parser.error("set DEEPSEEK_API_KEY to enable --live")
+            from examples.llm.aglang_llm import create_llm_module
+
+            chat = create_llm_module(key).functions["llm_chat"].implementation
+
+            def model(messages):
+                return chat({"model": args.model, "max_tokens": 512}, messages)
+
+        source = Path(__file__).with_name("react.ag").read_text(encoding="utf-8")
+        return run(source, modules={"react": create_react_module(model)})
+    except (AgError, ImportError, OSError, ValueError) as exc:
+        parser.exit(1, f"ReAct error: {exc}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

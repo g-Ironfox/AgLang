@@ -54,7 +54,7 @@ int main() {
 
 The program returns `70` to its host. `spend_energy` returns a new state; it does not change the argument supplied by its caller.
 
-Every program has exactly one entry point, declared as `int main()`. It accepts
+Standalone programs require an entry point declared as `int main()`. It accepts
 no parameters and must return an `int`; this is the stable engine boundary.
 Environment state and actions are obtained through explicitly authorized host
 functions, not through entry-point arguments. The host owns scheduling and
@@ -66,6 +66,13 @@ Use `run(source, modules=...)` in Python. The result is the integer returned by
 `main`; the CLI prints it as JSON. Structures and arrays remain available for
 ordinary functions and for typed host-module calls, but they do not cross the
 entry boundary.
+
+An embedded module may omit `main`. Python can load it with
+`aglang.compile(source, modules=...)` and bind a named source function with
+`program.function(name)`. Both directions use dictionaries for structures and
+lists for arrays. Values are recursively copied and checked against the
+declared signatures, with no implicit conversions. Each call from Python
+starts with its own execution budget.
 
 ## Source code
 

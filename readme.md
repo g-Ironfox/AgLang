@@ -27,7 +27,7 @@ int main() {
 ```
 
 ```powershell
-python aglang.py examples\energy.ag
+python aglang.py examples/basics/energy.ag
 ```
 
 The included example prints `70`. The interpreter checks the entire program
@@ -42,14 +42,43 @@ checked 64-bit arithmetic, and length built-ins. External host
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
-### Engine entry point
+### Embedding in Python
 
 The entry point is deliberately fixed at `int main()` with no parameters. It
 returns the integer result of one execution step. Environment state and actions
 are supplied through explicitly registered host modules and injected functions;
 the host owns scheduling and persists state between steps. Structures and arrays
 remain available to ordinary functions and typed host calls, but do not cross
-the `main` boundary. `python -m aglang_llm` follows the same entry contract.
+the `main` boundary. The LLM example host follows the same entry contract.
+
+An embedded script can omit `main`. Compile it once, bind a source function,
+and call it from Python whenever the application needs a decision:
+
+```python
+import aglang
+
+integer = aglang.Type("int")
+engine = aglang.HostModule({}, {
+    "nearest_target": aglang.HostFunction((), integer, lambda: 42),
+})
+program = aglang.compile('''
+    import engine;
+    struct Observation { int hp; }
+    struct Decision { int target; bool retreat; }
+    Decision decide(Observation obs) {
+        return (Decision){ .target = nearest_target(), .retreat = obs.hp < 20 };
+    }
+''', modules={"engine": engine})
+decide = program.function("decide", params=(aglang.Type("Observation"),),
+                          returns=aglang.Type("Decision"))
+assert decide({"hp": 18}) == {"target": 42, "retreat": True}
+assert decide({"hp": 35}) == {"target": 42, "retreat": False}
+```
+
+Binding can check the exact declared parameter and return types. Every Python
+call starts a fresh execution budget. Both directions use dictionaries for
+structures, lists for arrays, and `None` for `void` results. Fields and types
+must match exactly, and nested aggregates are copied rather than shared.
 
 This reference implementation limits source size to 1,000,000 characters, call
 depth to 64, execution work to 1,000,000 units, individual aggregate allocation
@@ -60,26 +89,27 @@ quota or a process-isolation boundary. Deep syntax/value nesting may also reach
 Python's recursion limit and is reported as a resource error. Run untrusted
 input in an independently isolated process when hard isolation is required.
 
-### Optional host modules and DeepSeek
+### AgLang calling Python: the DeepSeek example
 
 External capabilities are explicitly supplied by the Python host, not available
-to AgLang source by default. The optional `aglang_llm` module exports the two
-importable structures `LLMConfig` and `LLMMessage`, and the function `llm_chat`.
+to AgLang source by default. In `examples/llm/`, `aglang_llm.py` explicitly registers
+the Python function `llm_chat` and its types (`LLMConfig` and `LLMMessage`).
+`llm.ag` imports `llm` and calls that Python function.
 It uses the OpenAI-compatible, non-streaming Chat Completions endpoint via
 `requests`. Install its separate dependency with
-`python -m pip install -r requirements-llm.txt`.
+`python -m pip install -r examples/llm/requirements-llm.txt`.
 
 The host supplies the API key and decides whether to grant the capability:
 
-For command-line use, run the optional LLM host entry point (PowerShell):
+From the repository root, run the example host (PowerShell):
 
 ```powershell
 $env:DEEPSEEK_API_KEY = "your-api-key"
-python -m aglang_llm examples\llm.ag
+python -m examples.llm.aglang_llm examples/llm/llm.ag
 ```
 
 This entry point registers `llm` explicitly. Running the same example with
-`python aglang.py examples\llm.ag` does not register it and reports
+`python aglang.py examples/llm/llm.ag` does not register it and reports
 `unknown host module llm`. Use `--base-url` on the LLM entry point to select
 another OpenAI-compatible endpoint. The key is read from the environment,
 not a command-line argument. Ordinary programs still use `python aglang.py`.
@@ -90,9 +120,9 @@ For Python embedding, register the module explicitly:
 import os
 
 from aglang import run
-from aglang_llm import create_llm_module
+from examples.llm.aglang_llm import create_llm_module
 
-with open("examples/llm.ag", encoding="utf-8") as source:
+with open("examples/llm/llm.ag", encoding="utf-8") as source:
     result = run(source.read(), modules={
         "llm": create_llm_module(os.environ["DEEPSEEK_API_KEY"]),
     })
@@ -121,15 +151,37 @@ IDs are internal to one parsed program, not persistent module identifiers.
 Each `HostFunction` declares a tuple of parameter `Type` objects, a return
 `Type`, and a Python callable. Structure declarations in `HostModule.structs`
 are ordered: fields may reference primitives and previously declared structures.
-The callable receives structures as `HostStruct(name, fields)` and arrays as
-Python lists; return values use the same representation (`None` for `void`).
+The callable receives structures as Python dictionaries and arrays as Python
+lists; return values use the same representation (`None` for `void`).
 Arguments and results are copied at the boundary, preserving AgLang value
 semantics. Host callbacks are trusted code, not isolated by the interpreter.
 Their internal work and external effects require host-enforced budgets;
 `requests` timeouts bound network inactivity, not total execution time. No
 automatic retry or rollback is performed. The default CLI does not register
-any modules: use `python -m aglang_llm` or the Python embedding API to run
+any modules: use `python -m examples.llm.aglang_llm` or the Python embedding API to run
 the LLM example.
+
+### More runnable examples
+
+From the repository root:
+
+```powershell
+python -m examples.react.react_demo
+python -m examples.engine.engine_demo
+```
+
+- **ReAct:** [`react.ag`](examples/react/react.ag) owns the action/observation loop
+  and handles at most three model turns. [`react_demo.py`](examples/react/react_demo.py)
+  parses model replies and supplies a local, read-only museum lookup. The
+  default scripted model runs without an API key or network. To try DeepSeek,
+  install the LLM requirements, set `DEEPSEEK_API_KEY`, and add `--live` to the
+  command. The model can only request a lookup or provide an answer; it cannot
+  execute arbitrary commands.
+- **Engine:** [`engine_demo.py`](examples/engine/engine_demo.py) owns the frame loop
+  and applies each returned `Decision`. It binds `decide(Observation)` from
+  [`engine.ag`](examples/engine/engine.ag), which has no `main` and calls the Python
+  `can_move` callback before deciding to move. Inputs and outputs are passed by
+  value.
 
 Run the regression tests:
 

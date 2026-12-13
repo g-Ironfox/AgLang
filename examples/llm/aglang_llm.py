@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from aglang import AgError, HostFunction, HostModule, HostStruct, Type, run
+from aglang import AgError, HostFunction, HostModule, Type, run
 
 
 def create_llm_module(api_key: str, *, base_url: str = "https://api.deepseek.com",
@@ -27,9 +27,9 @@ def create_llm_module(api_key: str, *, base_url: str = "https://api.deepseek.com
         raise ValueError("max_response_bytes must be a positive integer")
     endpoint = base_url.rstrip("/") + "/chat/completions"
 
-    def llm_chat(config: HostStruct, messages: list[HostStruct]) -> str:
-        model = config.fields["model"]
-        max_tokens = config.fields["max_tokens"]
+    def llm_chat(config: dict, messages: list[dict]) -> str:
+        model = config["model"]
+        max_tokens = config["max_tokens"]
         if not isinstance(model, str) or not model.strip():
             raise AgError("llm_chat requires a nonempty model")
         if type(max_tokens) is not int or max_tokens <= 0:
@@ -38,7 +38,7 @@ def create_llm_module(api_key: str, *, base_url: str = "https://api.deepseek.com
             raise AgError("llm_chat requires at least one message")
         payload_messages = []
         for message in messages:
-            role, content = message.fields["role"], message.fields["content"]
+            role, content = message["role"], message["content"]
             if role not in ("system", "user", "assistant") or not isinstance(content, str):
                 raise AgError("llm_chat messages require a system, user or assistant role and string content")
             payload_messages.append({"role": role, "content": content})

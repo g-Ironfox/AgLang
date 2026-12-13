@@ -20,7 +20,7 @@ AgLang 致力于降低智能体决策逻辑的复杂度，使智能体演化更�
 需要 Python 3.10 或更高版本，无第三方依赖。在项目根目录运行：
 
 ```powershell
-python aglang.py examples\energy.ag
+python aglang.py examples/basics/energy.ag
 ```
 
 源文件使用 `.ag` 后缀，入口强制为无参数、返回整数的 `int main()`。上述示例输出 `70`。

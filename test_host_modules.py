@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from aglang import AgError, Checker, HostFunction, HostModule, HostStruct, Interpreter, Parser, Type, run
+from aglang import AgError, Checker, HostFunction, HostModule, Interpreter, Parser, Type, compile, run
 
 
 class HostModuleTests(unittest.TestCase):
@@ -13,8 +13,8 @@ class HostModuleTests(unittest.TestCase):
 
     def test_structs_round_trip_and_argument_isolation(self):
         def move(point):
-            self.assertIsInstance(point, HostStruct)
-            point.fields["x"] += 1
+            self.assertIsInstance(point, dict)
+            point["x"] += 1
             return point
         self.assertEqual(run('''import demo;
             Point advance(Point p) { return move(p); }
@@ -47,9 +47,7 @@ class HostModuleTests(unittest.TestCase):
                              modules={"demo": self.module(Mock())}), 7)
 
     def test_reject_invalid_host_results(self):
-        for value in [HostStruct("Other", {"x": 1}), HostStruct("Point", {}),
-                      HostStruct("Point", {"x": True}), HostStruct("Point", {"x": 2**63}),
-                      {"x": 1}, None]:
+        for value in [{"x": 1, "extra": 1}, {}, {"x": True}, {"x": 2**63}, None]:
             with self.subTest(value=value), self.assertRaises(AgError):
                 run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
                     modules={"demo": self.module(Mock(return_value=value))})
@@ -72,6 +70,50 @@ class HostModuleTests(unittest.TestCase):
         self.assertEqual(run('''import demo; int main() {
             int xs[] = {1}; int ys[] = change(xs);
             noop(); return xs[0] + ys[0]; }''', modules={"demo": module}), 10)
+
+    def test_embedding_round_trip(self):
+        received = []
+
+        def query(obs):
+            received.append(obs)
+            obs['ids'][0] += 1
+            return obs
+
+        integer = Type('int')
+        observation = Type('Observation')
+        engine = HostModule({'Observation': {'ids': Type('List', integer)}}, {
+            'query': HostFunction((observation,), observation, query),
+        })
+        source = '''import engine;
+            struct Decision { int original; Observation result; }
+            Decision decide(Observation obs) {
+                return (Decision){ .original = obs.ids[0], .result = query(obs) };
+            }'''
+        program = compile(source, modules={'engine': engine})
+        decide = program.function('decide', params=(observation,), returns=Type('Decision'))
+        request = {'ids': [41]}
+        first = decide(request)
+        self.assertEqual(first, {'original': 41, 'result': {'ids': [42]}})
+        first['result']['ids'][0] = 0
+        self.assertEqual(received[0], {'ids': [42]})
+        self.assertEqual(decide(request), {'original': 41, 'result': {'ids': [42]}})
+        self.assertEqual(request, {'ids': [41]})
+        for bad in ({}, {'ids': [True]}, {'ids': [2**63]}, {'ids': [1], 'extra': 0}):
+            with self.subTest(bad=bad), self.assertRaises(AgError):
+                decide(bad)
+        self.assertEqual(len(received), 2)
+        with self.assertRaisesRegex(AgError, 'expects 1 arguments'): decide()
+        with self.assertRaisesRegex(AgError, 'signature mismatch'):
+            program.function('decide', returns=integer)
+        with self.assertRaisesRegex(AgError, 'no AgLang source function'):
+            program.function('query')
+        with self.assertRaisesRegex(AgError, 'define int main'):
+            run(source, modules={'engine': engine})
+
+    def test_embedding_budget_resets_after_failure(self):
+        work = compile('int work(bool spin) { while (spin) {} return 7; }').function('work')
+        with self.assertRaisesRegex(AgError, 'limit'): work(True)
+        self.assertEqual(work(False), 7)
 
     def test_calls_are_bound_to_function_ids(self):
         source = '''import demo; int wrapped(Point p) { return move(p).x; }

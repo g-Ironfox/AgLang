@@ -12,11 +12,11 @@ from unittest.mock import Mock, patch
 import requests
 
 from aglang import AgError, run
-from aglang_llm import create_llm_module
+from examples.llm.aglang_llm import create_llm_module
 
 
 class LLMTests(unittest.TestCase):
-    source = (Path(__file__).parent / "examples" / "llm.ag").read_text(encoding="utf-8")
+    source = (Path(__file__).parent / "examples" / "llm" / "llm.ag").read_text(encoding="utf-8")
 
     def response(self, payload=None, *, raw=None, status=200):
         response = Mock(status_code=status)
@@ -28,7 +28,7 @@ class LLMTests(unittest.TestCase):
     def execute(self, **kwargs):
         return run(self.source, modules={"llm": create_llm_module("test-key", **kwargs)})
 
-    @patch("aglang_llm.requests.post")
+    @patch("examples.llm.aglang_llm.requests.post")
     def test_request_contract_and_text_result(self, post):
         post.return_value = self.response({"choices": [{"message": {"content": "hello"}}]})
         self.assertEqual(self.execute(base_url="https://example.invalid/v1/", timeout=12), 5)
@@ -44,7 +44,7 @@ class LLMTests(unittest.TestCase):
         self.assertFalse(kwargs["allow_redirects"])
         self.assertTrue(kwargs["stream"])
 
-    @patch("aglang_llm.requests.post")
+    @patch("examples.llm.aglang_llm.requests.post")
     def test_http_network_and_response_errors(self, post):
         cases = [
             (self.response(status=401), None, "HTTP error 401"),
@@ -63,7 +63,7 @@ class LLMTests(unittest.TestCase):
             self.assertNotIn("test-key", str(caught.exception))
             self.assertNotIn("private", str(caught.exception))
 
-    @patch("aglang_llm.requests.post")
+    @patch("examples.llm.aglang_llm.requests.post")
     def test_response_size_and_empty_text(self, post):
         post.return_value = self.response(raw=b"x" * 20)
         with self.assertRaisesRegex(AgError, "response size limit"):
@@ -71,7 +71,7 @@ class LLMTests(unittest.TestCase):
         post.return_value = self.response({"choices": [{"message": {"content": ""}}]})
         self.assertEqual(self.execute(), 0)
 
-    @patch("aglang_llm.requests.post")
+    @patch("examples.llm.aglang_llm.requests.post")
     def test_invalid_inputs_fail_before_network(self, post):
         for old, new in [('.max_tokens = 256', '.max_tokens = 0'),
                          ('.model = "deepseek-flash"', '.model = ""'),
@@ -108,7 +108,7 @@ class LLMTests(unittest.TestCase):
             thread.start()
             try:
                 result = subprocess.run(
-                    [sys.executable, "-m", "aglang_llm", "examples\\llm.ag", "--base-url",
+                    [sys.executable, "-m", "examples.llm.aglang_llm", "examples/llm/llm.ag", "--base-url",
                      f"http://127.0.0.1:{server.server_port}"],
                     cwd=Path(__file__).parent, env={**os.environ, "DEEPSEEK_API_KEY": "test-key",
                                                   "NO_PROXY": "127.0.0.1"},
@@ -127,7 +127,7 @@ class LLMTests(unittest.TestCase):
         env = dict(os.environ)
         env.pop("DEEPSEEK_API_KEY", None)
         result = subprocess.run(
-            [sys.executable, "-m", "aglang_llm", "examples\\llm.ag"],
+            [sys.executable, "-m", "examples.llm.aglang_llm", "examples/llm/llm.ag"],
             cwd=Path(__file__).parent, env=env, capture_output=True, text=True, timeout=15,
         )
         self.assertNotEqual(result.returncode, 0)

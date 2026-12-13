@@ -1,0 +1,21 @@
+import engine;
+
+struct Decision {
+    int movement;
+    bool recharge;
+}
+
+Decision decide(Observation obs) {
+    if (obs.position == 0) {
+        return (Decision){ .movement = 0, .recharge = true };
+    }
+    int direction = -1;
+    if (obs.position < 0) {
+        direction = 1;
+    }
+    int next = obs.position + direction;
+    if (!can_move(next)) {
+        return (Decision){ .movement = 0, .recharge = false };
+    }
+    return (Decision){ .movement = direction, .recharge = false };
+}

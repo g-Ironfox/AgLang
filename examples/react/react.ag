@@ -1,0 +1,27 @@
+import react;
+
+int main() {
+    str question = "Can I visit the museum on Tuesday, and what does entry cost?";
+    ReactTurn empty = { .argument = "", .observation = "" };
+    ReactTurn history[] = { empty, empty, empty };
+
+    int count = 0;
+    while (count < array_len(history)) {
+        ReactStep step = next_step(question, history, count);
+        if (step.action == "finish") {
+            report("Answer", step.argument);
+            return 0;
+        }
+        if (step.action != "lookup") {
+            report("Error", "Unknown action");
+            return 1;
+        }
+        str observation = lookup(step.argument);
+        report("Action: lookup", step.argument);
+        report("Observation", observation);
+        history[count] = (ReactTurn){ .argument = step.argument, .observation = observation };
+        count = count + 1;
+    }
+    report("Error", "Step limit reached without an answer");
+    return 1;
+}
