@@ -1,11 +1,17 @@
 struct AgentState {
     int energy;
-    List<int> visited;
+    int visited[];
 }
 
-AgentState main(AgentState state) {
-    return AgentState {
-        energy: state.energy - 10,
-        visited: state.visited
+AgentState spend_energy(AgentState state, int cost) {
+    return (AgentState){
+        .energy = state.energy - cost,
+        .visited = state.visited
     };
+}
+
+int main() {
+    AgentState state = { .energy = 80, .visited = { 1, 2, 3 } };
+    AgentState next = spend_energy(state, 10);
+    return next.energy;
 }

@@ -1,6 +1,6 @@
 struct AgentState {
     int energy;
-    List<int> visited;
+    int visited[];
 }
 
 int clamp_energy(int value) {
@@ -14,14 +14,14 @@ int clamp_energy(int value) {
 }
 
 AgentState spend_energy(AgentState state, int cost) {
-    return AgentState {
-        energy: clamp_energy(state.energy - cost),
-        visited: state.visited
+    return (AgentState){
+        .energy = clamp_energy(state.energy - cost),
+        .visited = state.visited
     };
 }
 
 int main() {
-    let state: AgentState = AgentState {energy: 80, visited: [1, 2, 3]};
-    let next: AgentState = spend_energy(state, 10);
+    AgentState state = { .energy = 80, .visited = { 1, 2, 3 } };
+    AgentState next = spend_energy(state, 10);
     return next.energy;
 }

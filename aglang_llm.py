@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from aglang import AgError, HostFunction, HostModule, HostStruct, Type, read_input, run
+from aglang import AgError, HostFunction, HostModule, HostStruct, Type, run
 
 
 def create_llm_module(api_key: str, *, base_url: str = "https://api.deepseek.com",
@@ -91,7 +91,6 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="Run an AgLang file with the LLM module")
     parser.add_argument("file", help="AgLang source file (.ag)")
-    parser.add_argument("--input", metavar="JSON_FILE", help="input JSON file, or - for stdin")
     parser.add_argument("--base-url", default="https://api.deepseek.com",
                         help="OpenAI-compatible API base URL")
     args = parser.parse_args()
@@ -101,11 +100,10 @@ def main() -> int:
     if not api_key:
         parser.error("set DEEPSEEK_API_KEY to enable the LLM module")
     try:
-        kwargs = {} if args.input is None else {"input": read_input(args.input)}
         with open(args.file, "r", encoding="utf-8") as source_file:
             result = run(source_file.read(), modules={
                 "llm": create_llm_module(api_key, base_url=args.base_url),
-            }, **kwargs)
+            })
         print(json.dumps(result, ensure_ascii=True))
         return 0
     except (AgError, OSError, UnicodeError, ValueError) as exc:

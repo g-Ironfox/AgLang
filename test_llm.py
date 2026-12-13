@@ -73,9 +73,9 @@ class LLMTests(unittest.TestCase):
 
     @patch("aglang_llm.requests.post")
     def test_invalid_inputs_fail_before_network(self, post):
-        for old, new in [('max_tokens: 256', 'max_tokens: 0'),
-                         ('model: "deepseek-flash"', 'model: ""'),
-                         ('role: "user"', 'role: "invalid"')]:
+        for old, new in [('.max_tokens = 256', '.max_tokens = 0'),
+                         ('.model = "deepseek-flash"', '.model = ""'),
+                         ('.role = "user"', '.role = "invalid"')]:
             with self.subTest(new=new), self.assertRaises(AgError):
                 run(self.source.replace(old, new), modules={"llm": create_llm_module("test-key")})
         post.assert_not_called()

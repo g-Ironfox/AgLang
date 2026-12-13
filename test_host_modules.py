@@ -19,9 +19,9 @@ class HostModuleTests(unittest.TestCase):
         self.assertEqual(run('''import demo;
             Point advance(Point p) { return move(p); }
             int main() {
-                let p: Point = Point { x: 2 };
-                let q: Point = advance(p);
-                if (q == Point { x: 3 }) { return p.x + q.x; }
+                Point p = (Point){ .x = 2 };
+                Point q = advance(p);
+                if (q.x == 3) { return p.x + q.x; }
                 return 0;
             }''', modules={"demo": self.module(move)}), 5)
 
@@ -37,7 +37,7 @@ class HostModuleTests(unittest.TestCase):
             'import demo; struct Point { int x; } int main() { return 0; }',
             'import demo; int move() { return 0; } int main() { return 0; }',
             'int main() { move(1); return 0; } import demo;',
-            'import demo; int main() { move(Point { x: 1 }); return true; }',
+            'import demo; int main() { move((Point){ .x = 1 }); return true; }',
         ]:
             with self.subTest(source=source), self.assertRaises(AgError): run(source, modules=modules)
         callback.assert_not_called()
@@ -51,14 +51,14 @@ class HostModuleTests(unittest.TestCase):
                       HostStruct("Point", {"x": True}), HostStruct("Point", {"x": 2**63}),
                       {"x": 1}, None]:
             with self.subTest(value=value), self.assertRaises(AgError):
-                run('import demo; int main() { move(Point { x: 1 }); return 0; }',
+                run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
                     modules={"demo": self.module(Mock(return_value=value))})
 
     def test_host_failures_and_resource_limits(self):
         for callback, pattern in [(Mock(side_effect=ValueError("private")), "host function move failed"),
                                   (Mock(return_value="x" * 1_000_001), "limit")]:
             with self.subTest(pattern=pattern), self.assertRaisesRegex(AgError, pattern):
-                run('import demo; int main() { move(Point { x: 1 }); return 0; }',
+                run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
                     modules={"demo": self.module(callback, Type("str"))})
 
     def test_void_and_list_results(self):
@@ -70,12 +70,12 @@ class HostModuleTests(unittest.TestCase):
             "noop": HostFunction((), Type("void"), lambda: None),
         })
         self.assertEqual(run('''import demo; int main() {
-            let xs: List<int> = [1]; let ys: List<int> = change(xs);
+            int xs[] = {1}; int ys[] = change(xs);
             noop(); return xs[0] + ys[0]; }''', modules={"demo": module}), 10)
 
     def test_calls_are_bound_to_function_ids(self):
         source = '''import demo; int wrapped(Point p) { return move(p).x; }
-            int main() { return wrapped(Point { x: 8 }) + str_len("a"); }'''
+            int main() { return wrapped((Point){ .x = 8 }) + str_len("a"); }'''
         parser = Parser(source, {"demo": self.module(lambda point: point)})
         structs, funcs = parser.program()
         Checker(structs, funcs).check()

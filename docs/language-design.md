@@ -2,7 +2,7 @@
 
 AgLang is a strongly typed, C-style language for writing decision logic in controlled virtual environments. Programs combine functions with structured data rather than classes and objects. AgLang has no pointers, inheritance, or manual memory management.
 
-This guide covers the v0.1 language: `int`, `bool`, `str`, `List<T>`, structures, functions, local variables, and control flow.
+This guide covers the C-style AgLang language: `int`, `bool`, `str`, C-style array declarations, structures, functions, local variables, and control flow.
 
 ## Contents
 
@@ -12,7 +12,7 @@ This guide covers the v0.1 language: `int`, `bool`, `str`, `List<T>`, structures
 4. [Variables and scope](#variables-and-scope)
 5. [Functions](#functions)
 6. [Structures](#structures)
-7. [Lists](#lists)
+7. [Arrays](#arrays)
 8. [Strings](#strings)
 9. [Expressions and operators](#expressions-and-operators)
 10. [Control flow](#control-flow)
@@ -25,7 +25,7 @@ This guide covers the v0.1 language: `int`, `bool`, `str`, `List<T>`, structures
 ```c
 struct AgentState {
     int energy;
-    List<int> visited;
+    int visited[];
 }
 
 int clamp_energy(int value) {
@@ -39,59 +39,37 @@ int clamp_energy(int value) {
 }
 
 AgentState spend_energy(AgentState state, int cost) {
-    return AgentState {
-        energy: clamp_energy(state.energy - cost),
-        visited: state.visited
+    return (AgentState){
+        .energy = clamp_energy(state.energy - cost),
+        .visited = state.visited
     };
 }
 
 int main() {
-    let state: AgentState = AgentState {
-        energy: 80,
-        visited: [1, 2, 3]
-    };
-    let next: AgentState = spend_energy(state, 10);
+    AgentState state = { .energy = 80, .visited = { 1, 2, 3 } };
+    AgentState next = spend_energy(state, 10);
     return next.energy;
 }
 ```
 
 The program returns `70` to its host. `spend_energy` returns a new state; it does not change the argument supplied by its caller.
 
-Every program has exactly one `main` entry point. It accepts zero or one
-parameter and must return a non-`void` value. Existing `int main()` programs
-remain valid. A decision operator can instead transform structured state:
+Every program has exactly one entry point, declared as `int main()`. It accepts
+no parameters and must return an `int`; this is the stable engine boundary.
+Environment state and actions are obtained through explicitly authorized host
+functions, not through entry-point arguments. The host owns scheduling and
+persists any state it needs between invocations. Each invocation starts a fresh
+interpreter, while authorized host effects remain external to the language's
+value semantics.
 
-```c
-struct State { int energy; }
-
-State main(State state) {
-    return State { energy: state.energy - 10 };
-}
-```
-
-Input and output types need not be identical. Both may be any supported value
-type. The host owns scheduling and persistence; each invocation starts a fresh
-interpreter. The host can feed returned state into the next invocation or inject
-observations between steps. Authorized host calls within a step remain supported;
-external effects are not automatically rolled back or made deterministic.
-
-Use `run(source, input=value)` in Python. Structures cross this entry boundary
-as dictionaries (including nested structures), lists as lists, and primitives
-as matching Python types. Every field is required; unknown fields, nulls,
-implicit conversions, Boolean values for integer fields, and out-of-range
-integers are rejected. Input and output are copied, with boundary work and
-input allocations charged to the existing budgets. This differs from host
-callbacks, which continue using named `HostStruct` values.
-
-The CLI accepts `--input FILE` or `--input -` for JSON on standard input and
-prints the return value as JSON. Input text is limited to 1,000,000 characters;
-duplicate object keys and nonstandard JSON constants are rejected. A parameter
-requires input; a parameterless entry rejects supplied input. The return value
-is program data, not an operating-system process exit status.
+Use `run(source, modules=...)` in Python. The result is the integer returned by
+`main`; the CLI prints it as JSON. Structures and arrays remain available for
+ordinary functions and for typed host-module calls, but they do not cross the
+entry boundary.
 
 ## Source code
 
-A v0.1 program is a single UTF-8 source file containing optional host-module imports and structure and function definitions. Executable statements belong inside functions. There are no top-level variables.
+An AgLang program is a single UTF-8 source file containing optional host-module imports and structure and function definitions. Executable statements belong inside functions. There are no top-level variables.
 
 ### Names
 
@@ -102,10 +80,10 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-import struct let var if else while return true false int bool str void List
+import struct const if else while for break continue return true false int bool str void
 ```
 
-Built-in function names `str_len` and `list_len` cannot be redeclared.
+Built-in function names `str_len` and `array_len` cannot be redeclared.
 
 ### Comments and punctuation
 
@@ -127,7 +105,7 @@ checking. Imported values are checked at runtime, and host failures terminate
 execution with an error. Module registration is not itself permission to use a
 module; the source must import it too.
 
-Variable declarations, assignments, function-call statements, returns, and structure field declarations end with `;`. Function definitions, structure definitions, and control-flow blocks do not take a trailing semicolon. Braces are required around function bodies and `if`, `else`, and `while` bodies.
+Variable declarations, assignments, function-call statements, returns, and structure field declarations end with `;`. Function definitions, structure definitions, and control-flow blocks do not take a trailing semicolon. Braces are optional for a single control-flow statement, as in C.
 
 ## Types
 
@@ -136,18 +114,18 @@ Variable declarations, assignments, function-call statements, returns, and struc
 | `int` | Signed 64-bit integers |
 | `bool` | `true` or `false` |
 | `str` | Immutable UTF-8 text |
-| `List<T>` | An immutable ordered sequence of elements of type `T` |
+| `T[]` | A bounded ordered sequence of elements of type `T` |
 | A structure name | A value containing the structure's declared fields |
 
-`void` marks a function that returns no value. It is not a value type and cannot be used for variables, parameters, fields, or list elements.
+`void` marks a function that returns no value. It is not a value type and cannot be used for variables, parameters, fields, or array elements.
 
 Types must match exactly. There are no implicit conversions, null values, uninitialized values, or default field values. In particular, an integer is not a Boolean and cannot be used directly as a condition.
 
 ```c
-let count: int = 3;
-let enabled: bool = true;
-let label: str = "ready";
-let samples: List<int> = [2, 4, 6];
+int count = 3;
+bool enabled = true;
+str label = "ready";
+int samples[] = {2, 4, 6};
 ```
 
 ### Integers
@@ -158,24 +136,25 @@ The minus sign is a unary operator. The direct spelling `-9223372036854775808` i
 
 ### Value semantics
 
-Assignments, arguments, and return values have value semantics. Reassigning one variable never changes another variable or a caller's argument. Strings, lists, and structure fields cannot be modified in place. A runtime may share storage internally without exposing aliases or addresses.
+Assignments, arguments, and return values have value semantics. Reassigning one variable never changes another variable or a caller's argument. Mutable local arrays and structure fields may be updated through a mutable root variable, but no address or alias is exposed to the program. A runtime may share storage internally without exposing pointers.
 
 ## Variables and scope
 
-Use `let` for a binding that cannot be reassigned and `var` for one that can:
+The preferred C-style declaration is a type followed by a name. Declarations require an initializer:
 
 ```c
-let step: int = 2;
-var total: int = 0;
-total = total + step;
+int step = 2;
+int total = 0;
+total += step;
+const int limit = 10;
 ```
 
-Both forms require an explicit type and an initializer. Assignment requires exactly the declared type. Assignment is a statement, not an expression: chained assignment and assignment inside conditions are not supported.
+`const` prevents reassignment. Plain C-style locals are mutable. Assignment requires exactly the declared type. Assignment is a statement, not an expression.
 
 ```c
-let limit: int = 10;
+const int limit = 10;
 // limit = 20;            // Error: immutable binding.
-// var pending: int;      // Error: missing initializer.
+// int pending;           // Error: missing initializer.
 // total = "complete";    // Error: incompatible type.
 ```
 
@@ -185,10 +164,10 @@ Duplicate declarations and shadowing of visible names are errors. Parameters are
 
 ```c
 int calculate() {
-    var result: int = 0;
+    int result = 0;
     {
-        let adjustment: int = 5;
-        result = result + adjustment;
+        const int adjustment = 5;
+        result += adjustment;
     }
     return result;
 }
@@ -262,67 +241,65 @@ int squared_distance(Point point) {
 }
 
 int main() {
-    let origin: Point = Point { x: 0, y: 0 };
+    Point origin = { .x = 0, .y = 0 };
     return squared_distance(origin);
 }
 ```
 
-Declare a structure before using its name as a type. A structure can contain primitives, lists, and previously declared structures. Direct and indirect recursive structure definitions are not supported, including recursion through a list.
+Declare a structure before using its name as a type. A structure can contain primitives, arrays, and previously declared structures. Direct and indirect recursive structure definitions are not supported, including recursion through an array.
 
-Each field name must be unique within its structure. A structure literal supplies every field exactly once, with matching types. Fields in a literal may appear in any order; unknown, duplicate, or missing fields are errors. List and structure literals allow an optional trailing comma.
+Each field name must be unique within its structure. A designated initializer supplies every field exactly once, with matching types. Fields may appear in any order; unknown, duplicate, or missing fields are errors. Array and structure initializers allow an optional trailing comma.
 
-Read fields with `value.field`. Field assignment is not supported, even when the containing variable uses `var`. To update data, construct a new value:
+Read and assign fields with `value.field`. The root variable must be mutable. Structure values are still copied at function and assignment boundaries:
 
 ```c
 Point move_right(Point point, int distance) {
-    return Point {
-        x: point.x + distance,
-        y: point.y
+    return (Point){
+        .x = point.x + distance,
+        .y = point.y
     };
 }
 ```
 
 Structures use nominal typing: two different structure declarations are different types even if all their fields have the same names and types. There are no methods, constructors, inheritance, access modifiers, or observable memory-layout guarantees.
 
-## Lists
+## Arrays
 
-`List<T>` contains elements of one declared type. `T` may be `int`, `bool`, `str`, or a previously declared structure type. Directly nested lists such as `List<List<int>>` are not supported in v0.1. A structure used as an element may itself contain a list, provided its type definition is not recursive.
+`T[]` contains elements of one declared type. `T` may be `int`, `bool`, `str`, or a previously declared structure type. Nested arrays such as `int[][]` are supported when their element types are valid.
 
 ```c
-let numbers: List<int> = [10, 20, 30];
-let names: List<str> = ["Ada", "Lin"];
-let empty: List<int> = List<int>[];
+int numbers[] = { 10, 20, 30 };
+str names[] = { "Ada", "Lin" };
+int empty[] = {};
 ```
 
-Use `List<T>[]` for an empty list. Bare `[]` is not valid, even when a surrounding declaration names the type. A nonempty literal derives its element type from its elements, which must all have exactly the same type.
+Array declarations use `[]`; fixed-size array declarations such as `int values[4]` are intentionally not supported. An empty `{}` is valid only when the declaration already supplies the element type.
 
 Read an element with an `int` index. Indices start at zero:
 
 ```c
-int sum(List<int> values) {
-    var index: int = 0;
-    var total: int = 0;
-    while (index < list_len(values)) {
-        total = total + values[index];
-        index = index + 1;
+int sum(int values[]) {
+    int total = 0;
+    for (int index = 0; index < array_len(values); index++) {
+        total += values[index];
     }
     return total;
 }
 ```
 
-A negative index or an index greater than or equal to the list length causes a runtime error. No element is returned after that error.
+A negative index or an index greater than or equal to the array length causes a runtime error. No element is returned after that error.
 
-Lists do not support element assignment, slicing, concatenation, appending, deletion, or equality comparison. A `var` list binding can be reassigned to another list of the same type, but its existing elements cannot be modified.
+Arrays support indexed assignment when their root variable is mutable. Slicing, concatenation, appending, deletion, and equality comparison are not supported. All array operations remain bounded by the host's resource limits.
 
 ## Strings
 
 String literals use double quotes and may contain Unicode text:
 
 ```c
-let greeting: str = "Hello";
-let message: str = greeting + ", agent!";
-let lines: str = "first\nsecond";
-let quoted: str = "Say \"hello\"";
+str greeting = "Hello";
+str message = greeting + ", agent!";
+str lines = "first\nsecond";
+str quoted = "Say \"hello\"";
 ```
 
 Supported escape sequences are:
@@ -351,7 +328,7 @@ The following table lists operators from highest to lowest precedence:
 
 | Level | Operators | Operands |
 | --- | --- | --- |
-| Postfix | `f(...)`, `.field`, `[index]` | Function call, field access, list indexing |
+| Postfix | `f(...)`, `.field`, `[index]` | Function call, field access, array indexing |
 | Unary | `!`, `-` | `bool` for `!`; `int` for `-` |
 | Multiplicative | `*`, `/`, `%` | Two `int` values |
 | Additive | `+`, `-` | Two `int` values; `+` also accepts two strings |
@@ -369,27 +346,27 @@ Integer arithmetic never silently wraps. Addition, subtraction, multiplication, 
 Integer division truncates toward zero. Remainder follows that division rule:
 
 ```c
-let quotient: int = -7 / 3;   // -2
-let remainder: int = -7 % 3;  // -1
+int quotient = -7 / 3;   // -2
+int remainder = -7 % 3;  // -1
 ```
 
 Division or remainder by zero is a runtime error. Both `-9223372036854775808 / -1` and `-9223372036854775808 % -1` are treated as arithmetic overflow errors. Negating the minimum integer also overflows. Out-of-range literal spellings are rejected before execution.
 
 ### Equality
 
-`int`, `bool`, and `str` support equality with values of exactly the same type. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing a list, directly or through another structure, does not support equality. Lists never support equality in v0.1.
+`int`, `bool`, and `str` support equality with values of exactly the same type. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
 
 ### Short-circuit conditions
 
 `&&` evaluates its right operand only when the left operand is `true`. `||` evaluates its right operand only when the left operand is `false`.
 
 ```c
-bool starts_with_zero(List<int> values) {
-    return list_len(values) > 0 && values[0] == 0;
+bool starts_with_zero(int values[]) {
+    return array_len(values) > 0 && values[0] == 0;
 }
 ```
 
-An empty list is safe in this example because the index expression is not evaluated.
+An empty array is safe in this example because the index expression is not evaluated.
 
 ## Control flow
 
@@ -413,15 +390,15 @@ Conditions must have type `bool`. The `else` branch is optional. Each branch has
 
 ```c
 int count_to(int limit) {
-    var count: int = 0;
+    int count = 0;
     while (count < limit) {
-        count = count + 1;
+        count++;
     }
     return count;
 }
 ```
 
-`while` checks its condition before each iteration, so its body may execute zero times. The condition must be a `bool`. There are no `for`, `break`, or `continue` statements. Use a condition variable or return from the function to end a loop early. Infinite loops remain subject to execution limits.
+`while` checks its condition before each iteration. C-style `for (init; condition; update)` loops, `break`, `continue`, postfix/prefix `++` and `--`, and compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`) are supported. Conditions must be `bool`; omitted `for` conditions mean `true`. Infinite loops remain subject to execution limits.
 
 ## Built-in functions
 
@@ -430,15 +407,15 @@ The language provides two pure length functions:
 | Call | Result |
 | --- | --- |
 | `str_len(text)` | UTF-8 byte length of a `str`, as `int` |
-| `list_len(values)` | Number of elements in any supported `List<T>`, as `int` |
+| `array_len(values)` | Number of elements in any supported `T[]`, as `int` |
 
-Both return zero for an empty value. Their arguments are checked statically. `list_len` accepts each supported list element type as a built-in operation; it does not enable user-defined generic functions or function overloading.
+Both return zero for an empty value. Their arguments are checked statically. `array_len` accepts each supported array element type as a built-in operation; it does not enable user-defined generic functions or function overloading.
 
 ```c
 int main() {
-    let title: str = "agent";
-    let flags: List<bool> = [true, false];
-    return str_len(title) + list_len(flags);
+    str title = "agent";
+    bool flags[] = {true, false};
+    return str_len(title) + array_len(flags);
 }
 ```
 
@@ -456,7 +433,7 @@ Host function arguments and returned values must match their published types. An
 
 ### Resource limits
 
-The host controls execution-work and memory budgets, maximum call depth, and maximum string and list lengths. Language code cannot disable or increase those limits. Built-in operations, aggregate processing, and host interactions are subject to host resource policies as well as ordinary statements; a small source expression does not imply unbounded work is allowed.
+The host controls execution-work and memory budgets, maximum call depth, and maximum string and array lengths. Language code cannot disable or increase those limits. Built-in operations, aggregate processing, and host interactions are subject to host resource policies as well as ordinary statements; a small source expression does not imply unbounded work is allowed.
 
 Exceeding a limit terminates the current execution with a resource error. Programs should keep recursion shallow and avoid uncontrolled loops or repeated growth through string concatenation.
 
@@ -475,18 +452,18 @@ Diagnostics identify the source location, error category, and explanation. Runti
 
 ```c
 int main() {
-    let values: List<int> = [10];
+    int values[] = {10};
     return values[1];
 }
 ```
 
-This program passes type checking but fails at runtime because index `1` is outside a one-element list. It does not return zero, a null value, or an empty element.
+This program passes type checking but fails at runtime because index `1` is outside a one-element array. It does not return zero, a null value, or an empty element.
 
 There are no language-level exception handlers or recovery expressions. Validate inputs and guard operations before executing them; runtime errors propagate to the host.
 
 ## Language boundaries
 
-AgLang v0.1 uses a function-oriented style, not an object-oriented or purely functional model. Functions transform values; local `var` bindings and authorized host effects remain available. Higher-order functions and closures are not part of this version. Imports are limited to host-registered modules; arbitrary source files, packages, and dynamic loading are not supported.
+AgLang uses a function-oriented C-style model, not an object-oriented language. Functions transform values; mutable local variables, array/field updates, and authorized host effects remain available. Higher-order functions and closures are not part of this version. Imports are limited to host-registered modules; arbitrary source files, packages, and dynamic loading are not supported.
 
 The following features are not supported:
 
@@ -496,6 +473,6 @@ The following features are not supported:
 - User-defined generics, function overloading, function values, or anonymous functions.
 - Global mutable state, source-file imports, packages, macros, or dynamic loading.
 - Exceptions, threads, asynchronous syntax, or unrestricted system access.
-- Implicit type conversions, compound assignments, increment/decrement, or bitwise operators.
+- Implicit type conversions or bitwise operators.
 
-Keep reusable behavior in functions, represent related data with structures, prefer `let`, and return new values instead of modifying shared data.
+Keep reusable behavior in functions, represent related data with structures, and use mutable locals deliberately.

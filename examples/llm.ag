@@ -1,11 +1,11 @@
 import llm;
 
 int main() {
-    let config: LLMConfig = LLMConfig { model: "deepseek-flash", max_tokens: 256 };
-    let messages: List<LLMMessage> = [
-        LLMMessage { role: "system", content: "Answer briefly." },
-        LLMMessage { role: "user", content: "What is an interpreter?" }
-    ];
-    let answer: str = llm_chat(config, messages);
+    LLMConfig config = { .model = "deepseek-flash", .max_tokens = 256 };
+    LLMMessage messages[] = {
+        (LLMMessage){ .role = "system", .content = "Answer briefly." },
+        (LLMMessage){ .role = "user", .content = "What is an interpreter?" }
+    };
+    str answer = llm_chat(config, messages);
     return str_len(answer);
 }
