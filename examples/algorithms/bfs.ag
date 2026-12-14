@@ -1,0 +1,48 @@
+enum { ROWS = 5, COLS = 7, CELLS = ROWS * COLS };
+
+// The caller supplies valid start and goal coordinates.
+int bfs(const char grid[][COLS + 1], int start_row, int start_col,
+        int goal_row, int goal_col) {
+    if (grid[start_row][start_col] == '#' || grid[goal_row][goal_col] == '#') return -1;
+
+    const int dr[] = {-1, 1, 0, 0};
+    const int dc[] = {0, 0, -1, 1};
+    int queue[CELLS];
+    int distance[CELLS];
+    _Bool visited[CELLS] = {0};
+    int start = start_row * COLS + start_col;
+    int goal = goal_row * COLS + goal_col;
+    int head = 0, tail = 0;
+
+    queue[tail++] = start;
+    visited[start] = 1;
+    distance[start] = 0;
+    while (head < tail) {
+        int current = queue[head++];
+        if (current == goal) return distance[current];
+
+        for (int dir = 0; dir < 4; ++dir) {
+            int row = current / COLS + dr[dir];
+            int col = current % COLS + dc[dir];
+            if (row < 0 || row >= ROWS || col < 0 || col >= COLS) continue;
+            int next = row * COLS + col;
+            if (visited[next] || grid[row][col] == '#') continue;
+
+            visited[next] = 1;
+            distance[next] = distance[current] + 1;
+            queue[tail++] = next;
+        }
+    }
+    return -1;
+}
+
+int main(void) {
+    const char grid[ROWS][COLS + 1] = {
+        ".#...#.",
+        ".#.#.#.",
+        "...#...",
+        ".###.#.",
+        "......."
+    };
+    return bfs(grid, 0, 0, 0, 6);
+}

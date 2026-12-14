@@ -1,0 +1,35 @@
+struct Interval {
+    int start;
+    int end;
+};
+
+// At each step, choose the earliest-finishing compatible interval.
+// Intervals are half-open, so one can start where another ends.
+int max_compatible_intervals(struct Interval intervals[], int count) {
+    for (int i = 1; i < count; ++i) {
+        struct Interval current = intervals[i];
+        int j = i;
+        while (j > 0 && intervals[j - 1].end > current.end) {
+            intervals[j] = intervals[j - 1];
+            --j;
+        }
+        intervals[j] = current;
+    }
+
+    int selected = 0;
+    int end = 0;
+    for (int i = 0; i < count; ++i) {
+        if (selected == 0 || intervals[i].start >= end) {
+            end = intervals[i].end;
+            ++selected;
+        }
+    }
+    return selected;
+}
+
+int main(void) {
+    struct Interval intervals[] = {
+        {5, 9}, {0, 6}, {8, 10}, {1, 4}, {5, 7}, {3, 5}, {10, 12}
+    };
+    return max_compatible_intervals(intervals, sizeof(intervals) / sizeof(intervals[0]));
+}

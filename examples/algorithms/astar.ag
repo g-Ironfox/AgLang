@@ -1,0 +1,66 @@
+enum { ROWS = 5, COLS = 7, CELLS = ROWS * COLS };
+
+enum { UNSEEN, OPEN, CLOSED };
+
+int manhattan(int row, int col, int goal_row, int goal_col) {
+    int dr = row - goal_row;
+    int dc = col - goal_col;
+    return (dr < 0 ? -dr : dr) + (dc < 0 ? -dc : dc);
+}
+
+// The caller supplies valid start and goal coordinates.
+int astar(const char grid[][COLS + 1], int start_row, int start_col,
+          int goal_row, int goal_col) {
+    if (grid[start_row][start_col] == '#' || grid[goal_row][goal_col] == '#') return -1;
+
+    const int dr[] = {-1, 1, 0, 0};
+    const int dc[] = {0, 0, -1, 1};
+    int state[CELLS] = {UNSEEN};
+    int distance[CELLS];
+    int start = start_row * COLS + start_col;
+    int goal = goal_row * COLS + goal_col;
+    state[start] = OPEN;
+    distance[start] = 0;
+
+    for (;;) {
+        int current = -1;
+        int best_score = 0;
+        // A linear scan keeps the open set small and simple for this grid.
+        for (int cell = 0; cell < CELLS; ++cell) {
+            if (state[cell] != OPEN) continue;
+            int score = distance[cell] + manhattan(cell / COLS, cell % COLS, goal_row, goal_col);
+            if (current == -1 || score < best_score) {
+                current = cell;
+                best_score = score;
+            }
+        }
+        if (current == -1) return -1;
+        if (current == goal) return distance[current];
+        state[current] = CLOSED;
+
+        for (int dir = 0; dir < 4; ++dir) {
+            int row = current / COLS + dr[dir];
+            int col = current % COLS + dc[dir];
+            if (row < 0 || row >= ROWS || col < 0 || col >= COLS) continue;
+            int next = row * COLS + col;
+            if (state[next] == CLOSED || grid[row][col] == '#') continue;
+
+            int candidate = distance[current] + 1;
+            if (state[next] == UNSEEN || candidate < distance[next]) {
+                distance[next] = candidate;
+                state[next] = OPEN;
+            }
+        }
+    }
+}
+
+int main(void) {
+    const char grid[ROWS][COLS + 1] = {
+        ".#...#.",
+        ".#.#.#.",
+        "...#...",
+        ".###.#.",
+        "......."
+    };
+    return astar(grid, 0, 0, 0, 6);
+}

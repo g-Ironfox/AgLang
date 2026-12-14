@@ -3,6 +3,8 @@
 Run the examples from the repository root with Python 3.10 or later. The core
 interpreter and [Arena helper](../aglang/arena.py) use the standard library.
 See the [language guide](language-design.md) for AgLang syntax.
+For the host-driven workflow and Agent event example, see the
+[embedding workflow guide (Chinese)](embedding-workflow.md).
 
 ## Choose an entry point
 

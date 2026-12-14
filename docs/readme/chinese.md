@@ -41,6 +41,8 @@ python -m aglang examples/basics/energy.ag
 
 嵌入式脚本可以省略 `main`。下面的例子用同一块内存累计两次调用的结果。
 
+开发 Agent 沙箱或游戏逻辑时，参见 [Python 宿主驱动的嵌入式开发指南](../embedding-workflow.md)，了解如何调用具名函数以及通过宿主回调发送事件。
+
 ```python
 import aglang
 

@@ -1,0 +1,23 @@
+void insertion_sort(int values[], int count) {
+    for (int i = 1; i < count; ++i) {
+        int value = values[i];
+        int j = i;
+        while (j > 0 && values[j - 1] > value) {
+            values[j] = values[j - 1];
+            --j;
+        }
+        values[j] = value;
+    }
+}
+
+int main(void) {
+    int values[] = {7, -2, 4, 4, 0, 9, 1};
+    const int expected[] = {-2, 0, 1, 4, 4, 7, 9};
+    int count = sizeof(values) / sizeof(values[0]);
+
+    insertion_sort(values, count);
+    for (int i = 0; i < count; ++i) {
+        if (values[i] != expected[i]) return 0;
+    }
+    return 1;
+}

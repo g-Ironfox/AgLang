@@ -263,6 +263,14 @@ python -m examples.react.react_demo
 python -m examples.engine.engine_demo
 ```
 
+- **Algorithms:** [insertion sort](examples/algorithms/insertion_sort.ag) checks
+  the sorted array and prints `1`, while [greedy interval selection](examples/algorithms/greedy.ag)
+  prints the maximum count `4`. [BFS](examples/algorithms/bfs.ag) and
+  [A*](examples/algorithms/astar.ag) both print the shortest distance `14` on
+  the same grid. Run any file with `python -m aglang examples/algorithms/<name>.ag`.
+  The [sorting pipeline](examples/algorithms/sort_pipeline.py) accepts a JSON
+  array on stdin and emits the sorted array on stdout. Try
+  `'[7,-2,4,4,0]' | python -m examples.algorithms.sort_pipeline`.
 - **ReAct:** [`react.ag`](examples/react/react.ag) owns the action/observation loop
   and handles at most three model turns. [`react_demo.py`](examples/react/react_demo.py)
   parses model replies and supplies a local, read-only museum lookup. The
