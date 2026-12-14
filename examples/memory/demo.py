@@ -1,7 +1,7 @@
 """Keep state across frames and share each frame's scores with a callback."""
 from pathlib import Path
 
-from aglang import AgRef, HostFunction, HostModule, Type, compile
+from aglang import AgRef, HostFunction, HostModule, AgType, compile
 from aglang_arena import Arena
 
 
@@ -11,9 +11,9 @@ def normalize(scores: AgRef, count: int) -> None:
 
 
 def main():
-    integer = Type("int")
+    integer = AgType.int()
     tools = HostModule({}, {
-        "normalize": HostFunction((Type("Pointer", integer), integer), Type("void"), normalize),
+        "normalize": HostFunction((AgType.pointer(integer), integer), AgType.void(), normalize),
     })
     source = Path(__file__).with_name("scores.ag").read_text(encoding="utf-8")
     program = compile(source, modules={"tools": tools})

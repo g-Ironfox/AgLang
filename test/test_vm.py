@@ -1,11 +1,11 @@
 import unittest
 
-from aglang import AgError, AgRef, HostFunction, HostModule, Type, compile, run
+from aglang import AgError, AgRef, HostFunction, HostModule, AgType, compile, run
 from aglang_arena import Arena
 
 
-INT = Type('int')
-PTR = Type('Pointer', INT)
+INT = AgType('int')
+PTR = AgType('Pointer', INT)
 
 
 class VMTests(unittest.TestCase):
@@ -101,8 +101,8 @@ class VMTests(unittest.TestCase):
         with self.assertRaises(AgError): captured[0].read()
 
     def test_nested_host_signatures_and_null(self):
-        host = HostModule({'Box': {'refs': Type('Array', PTR, 2)}}, {
-            'echo': HostFunction((Type('Box'),), Type('Box'), lambda box: box),
+        host = HostModule({'Box': {'refs': AgType('Array', PTR, 2)}}, {
+            'echo': HostFunction((AgType('Box'),), AgType('Box'), lambda box: box),
         })
         program = compile('import host; Box pass_box(Box b) { return echo(b); }', modules={'host': host})
         with program.create_vm() as vm:

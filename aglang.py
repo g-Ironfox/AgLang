@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import sys
 from dataclasses import dataclass, replace
@@ -11,15 +12,15 @@ from typing import Callable, Mapping
 @dataclass(frozen=True)
 class HostFunction:
     """A typed function implemented by the embedding host."""
-    params: tuple[Type, ...]
-    returns: Type
+    params: tuple[AgType, ...]
+    returns: AgType
     implementation: Callable[..., object]
 
 
 @dataclass(frozen=True)
 class HostModule:
     """Types and functions explicitly made available to AgLang programs."""
-    structs: Mapping[str, Mapping[str, Type]]
+    structs: Mapping[str, Mapping[str, AgType]]
     functions: Mapping[str, HostFunction]
 
 
@@ -155,11 +156,73 @@ class Stmt:
 
 
 @dataclass(frozen=True)
-class Type:
+class AgType:
     name: str
-    element: Type | None = None
-    length: int | Expr | None = None
-    const: bool = False
+    element: AgType | None = None
+    length: builtins.int | Expr | None = None
+    const: builtins.bool = False
+
+    @classmethod
+    def int(cls, *, const=False) -> AgType:
+        return cls("int", const=const)
+
+    @classmethod
+    def char(cls, *, const=False) -> AgType:
+        return cls("char", const=const)
+
+    @classmethod
+    def bool(cls, *, const=False) -> AgType:
+        return cls("bool", const=const)
+
+    @classmethod
+    def void(cls) -> AgType:
+        return cls("void")
+
+    @classmethod
+    def struct(cls, name: str, *, const=False) -> AgType:
+        if not isinstance(name, str): raise AgError("expected a structure name")
+        Parser.export_name(name)
+        return cls(name, const=const)
+
+    @classmethod
+    def pointer(cls, element: AgType, *, const=False) -> AgType:
+        if not isinstance(element, AgType) or element.name == "void":
+            raise AgError("expected an AgType value type as pointer target")
+        return cls("Pointer", element, const=const)
+
+    @classmethod
+    def array(cls, element: AgType, length: builtins.int) -> AgType:
+        if not isinstance(element, AgType) or element.name == "void":
+            raise AgError("expected an AgType value type as array element")
+        if type(length) is not int or not 1 <= length <= 1_000_000:
+            raise AgError("expected a positive fixed array length")
+        return cls("Array", element, length)
+
+    @classmethod
+    def parse(cls, source: str) -> AgType:
+        """Parse one abstract AgLang type. Structure names bind with the program."""
+        if not isinstance(source, str) or len(source) > 1_000_000:
+            raise AgError("expected a type string of at most 1,000,000 characters")
+        try:
+            parser = Parser(source)
+            # Standalone signatures can refer to a structure before registration.
+            base = next(token for token in parser.ts if token.kind != "const")
+            if base.kind == "id" and base.value not in parser.known_types:
+                Parser.export_name(base.value)
+                parser.known_types.add(base.value)
+            ty, _ = parser.declarator(abstract=True)
+            if parser.t.kind != "eof": raise AgError("unexpected token after type name")
+            checker = Checker({}, {})
+            checker.visible_funcs, checker.visible_structs = set(), set()
+            def resolve(t):
+                if t.name == "Pointer": return cls.pointer(resolve(t.element), const=t.const)
+                if t.name == "Array":
+                    if t.length is None: raise AgError("expected a fixed array length")
+                    return cls.array(resolve(t.element), checker.constant(t.length, []))
+                return t
+            return resolve(ty)
+        except RecursionError:
+            raise AgError("type nesting is too deep") from None
 
     def qualified(self, const=True):
         # An array's qualification belongs to its elements, through all rows.
@@ -175,22 +238,24 @@ class Type:
         return field.qualified() if self.const else field
 
     def __str__(self):
-        if self.name == "Array":
-            base, suffix = self, ""
-            while base.name == "Array":
-                suffix += f"[{base.length or ''}]"
-                base = base.element
-            return f"{base}{suffix}"
-        if self.name == "Pointer": return f"{self.element}*" + (" const" if self.const else "")
-        return ("const " if self.const else "") + self.name
+        base, declarator = self, ""
+        while base.name in ("Pointer", "Array") and base.element is not None:
+            if base.name == "Array":
+                declarator += f"[{base.length or ''}]"
+            else:
+                declarator = ("* const" if base.const else "*") + declarator
+                if base.element.name == "Array": declarator = f"({declarator})"
+            base = base.element
+        gap = " " if declarator.startswith("(") else ""
+        return ("const " if base.const else "") + base.name + gap + declarator
 
 
 @dataclass(frozen=True)
 class Function:
     id: int
     name: str
-    returns: Type
-    params: tuple[tuple[Type, str], ...]
+    returns: AgType
+    params: tuple[tuple[AgType, str], ...]
     body: Stmt | None = None
     implementation: Callable[..., object] | None = None
     builtin: bool = False
@@ -239,6 +304,7 @@ class Parser:
             stars = []
             while self.accept("*"): stars.append(("Pointer", None, self.qualifier()))
             if self.accept("("):
+                if abstract and self.t.kind == ")": raise AgError("empty abstract declarator")
                 name, ops = operators()
                 self.take(")")
             else:
@@ -253,25 +319,25 @@ class Parser:
 
         ty = self.base_type()
         name, ops = operators()
-        for kind, length, const in reversed(ops): ty = Type(kind, ty, length, const)
+        for kind, length, const in reversed(ops): ty = AgType(kind, ty, length, const)
         return ty, name
 
     def base_type(self):
         const = self.qualifier()
         token = self.take("id"); n = token.value
         if n not in self.known_types: raise AgError(f"{token.line}:{token.col}: type {n} must be declared before use")
-        return Type(n, const=self.qualifier() or const)
+        return AgType(n, const=self.qualifier() or const)
 
     def typ(self):
         ty = self.base_type()
-        while self.accept("*"): ty = Type("Pointer", ty, const=self.qualifier())
+        while self.accept("*"): ty = AgType("Pointer", ty, const=self.qualifier())
         return ty
     def program(self):
         structs = {}
-        text = Type("Pointer", Type("char", const=True))
+        text = AgType("Pointer", AgType("char", const=True))
         funcs = {
-            "strlen": Function(0, "strlen", Type("int"), ((text, "s"),), builtin=True),
-            "strcmp": Function(1, "strcmp", Type("int"), ((text, "a"), (text, "b")), builtin=True),
+            "strlen": Function(0, "strlen", AgType("int"), ((text, "s"),), builtin=True),
+            "strcmp": Function(1, "strcmp", AgType("int"), ((text, "a"), (text, "b")), builtin=True),
         }
         while self.t.kind != "eof":
             if self.accept("import"):
@@ -285,9 +351,9 @@ class Parser:
                     for field, ty in fields.items():
                         self.export_name(field)
                         element = ty
-                        while isinstance(element, Type) and element.name in ("Array", "Pointer"):
+                        while isinstance(element, AgType) and element.name in ("Array", "Pointer"):
                             element = element.element
-                        if not isinstance(element, Type) or element.name not in self.known_types - {"void"}:
+                        if not isinstance(element, AgType) or element.name not in self.known_types - {"void"}:
                             raise AgError(f"host structure {name} field {field} uses an undeclared type")
                     structs[name] = dict(fields); self.known_types.add(name)
                 for name, function in self.modules[module].functions.items():
@@ -321,7 +387,7 @@ class Parser:
                 body.value = (set(funcs) | {n}, set(structs))
                 if n in funcs or n in structs: raise AgError(f"duplicate declaration {n}")
                 funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body)
-        if "main" in funcs and (funcs["main"].returns != Type("int") or funcs["main"].params):
+        if "main" in funcs and (funcs["main"].returns != AgType("int") or funcs["main"].params):
             raise AgError("program must define int main()")
         return structs, funcs
     @staticmethod
@@ -1020,7 +1086,7 @@ class Checker:
         raise AgError("expected an integer constant expression")
 
     def resolve(self, ty, env, *, incomplete=False):
-        if isinstance(ty, Type) and ty.name in ("Array", "Pointer"):
+        if isinstance(ty, AgType) and ty.name in ("Array", "Pointer"):
             element = self.resolve(ty.element, env)
             length = self.constant(ty.length, env) if isinstance(ty.length, Expr) else ty.length
             ty = replace(ty, element=element, length=length)
@@ -1055,7 +1121,7 @@ class Checker:
                 fixed = ty.name == "Array" and ty.const
                 if fixed: ty = replace(ty, const=False)
                 ty = self.resolve(ty, env, incomplete=True)
-                if ty.name == "Array": ty = Type("Pointer", ty.element, const=fixed)
+                if ty.name == "Array": ty = AgType("Pointer", ty.element, const=fixed)
                 resolved.append((ty, pn))
                 env[0][pn] = ty
             self.funcs[name] = replace(function, params=tuple(resolved))
@@ -1066,7 +1132,7 @@ class Checker:
             self.stmt(body,env,rt)
             if rt.name != "void" and not self.returns(body): raise AgError(f"function {name} may not return {rt}")
     def type_exists(self, ty, allow_void=False):
-        if not isinstance(ty, Type): raise AgError("expected a Type declaration")
+        if not isinstance(ty, AgType): raise AgError("expected an AgType declaration")
         if type(ty.const) is not bool: raise AgError("const must be bool")
         if ty.const and ty.name == "Array": raise AgError("qualify the array element type")
         if ty.name == "Array":
@@ -1118,17 +1184,17 @@ class Checker:
         elif s.op=="expr": self.expr(s.children[0],env)
         elif s.op=="return":
             result = s.children[0]
-            actual=Type("void") if result is None else self.expr_expected(result, rt, env)
+            actual=AgType("void") if result is None else self.expr_expected(result, rt, env)
             if rt.name == "void" and result is not None: raise AgError(f"line {s.line}: void return must not have a value")
             if rt.name == "Pointer" and result is not None:
                 self.check_return_address(result)
             self.same(rt,actual,s.line)
         elif s.op=="if":
-            self.same(Type("bool"), self.expr(s.children[0], env), s.line)
+            self.same(AgType("bool"), self.expr(s.children[0], env), s.line)
             self.scoped_stmt(s.children[1], env, rt)
             if s.children[2] is not None: self.scoped_stmt(s.children[2], env, rt)
         elif s.op=="while":
-            self.same(Type("bool"), self.expr(s.children[0], env), s.line)
+            self.same(AgType("bool"), self.expr(s.children[0], env), s.line)
             self.loop_depth += 1
             self.scoped_stmt(s.children[1], env, rt)
             self.loop_depth -= 1
@@ -1136,7 +1202,7 @@ class Checker:
             env.append({})
             init, cond, post, body = s.children
             if init is not None: self.stmt(init, env, rt)
-            if cond is not None: self.same(Type("bool"), self.expr(cond, env), s.line)
+            if cond is not None: self.same(AgType("bool"), self.expr(cond, env), s.line)
             self.loop_depth += 1
             self.scoped_stmt(body, env, rt)
             self.loop_depth -= 1
@@ -1178,7 +1244,7 @@ class Checker:
             if e.op == "list" and len(e.children) == 1 and e.children[0].op == "string":
                 e.op, e.value, e.children = "string", e.children[0].value, None
             if e.op == "string":
-                if ty.length is None: ty = Type("Array", ty.element, len(e.value))
+                if ty.length is None: ty = AgType("Array", ty.element, len(e.value))
                 if len(e.value) - 1 > ty.length: raise AgError("string initializer too long")
                 e.op, e.value = "char_init", (e.value, ty.length)
                 return ty
@@ -1225,7 +1291,7 @@ class Checker:
             extent = max(extent, path[0] + 1)
         if ty.length is None:
             if not extent: raise AgError("cannot infer array length from empty initializer")
-            ty = Type("Array", ty.element, extent)
+            ty = AgType("Array", ty.element, extent)
         e.op, e.value, e.children = "array_init", ty, writes
         return ty
 
@@ -1250,7 +1316,7 @@ class Checker:
         self.lvalue(e, env, e.line, address=True)
         base = replace(e)
         e.op, e.value, e.children = "decay", ty.length, [base]
-        return Type("Pointer", ty.element)
+        return AgType("Pointer", ty.element)
 
     def sizeof(self, ty):
         if ty.name == "Array":
@@ -1281,42 +1347,42 @@ class Checker:
         if e.op == "index":
             base_type = self.expr(e.children[0], env)
             if base_type.name == "Pointer":
-                self.same(Type("int"), self.expr(e.children[1], env), line)
+                self.same(AgType("int"), self.expr(e.children[1], env), line)
                 e.op = "pointer_index"
                 return base_type.element
             base = self.lvalue(e.children[0], env, line, address=address)
             e.value = base.length
-            self.same(Type("int"), self.expr(e.children[1], env), line)
+            self.same(AgType("int"), self.expr(e.children[1], env), line)
             if base.name != "Array": raise AgError(f"line {line}: indexing requires an array")
             return base.element
         if e.op in ("deref", "pointer_index"): return self.expr(e, env)
         raise AgError(f"line {line}: target must be a variable, field, array element, or pointer dereference")
     def expr(self,e,env):
         self.line = e.line
-        if e.op == "string": return Type("Array", Type("char"), len(e.value))
-        if e.op == "narrow": return Type("char")
+        if e.op == "string": return AgType("Array", AgType("char"), len(e.value))
+        if e.op == "narrow": return AgType("char")
         if e.op == "sizeof":
             ty = self.resolve(e.value, env) if e.value else self.expr(e.children[0], env)
             e.op, e.value, e.children = "literal", self.sizeof(ty), None
-            return Type("int")
-        if e.op == "decay": return Type("Pointer", self.expr(e.children[0], env).element)
-        if e.op == "null": return Type("Null")
-        if e.op == "address": return Type("Pointer", self.lvalue(e.children[0], env, e.line, address=True))
+            return AgType("int")
+        if e.op == "decay": return AgType("Pointer", self.expr(e.children[0], env).element)
+        if e.op == "null": return AgType("Null")
+        if e.op == "address": return AgType("Pointer", self.lvalue(e.children[0], env, e.line, address=True))
         if e.op == "deref":
             ty = self.converted(e.children[0], env)
             if ty.name != "Pointer": raise AgError(f"line {e.line}: dereference requires a typed pointer")
             return ty.element
         if e.op == "alloc":
             self.type_exists(e.value)
-            return Type("Pointer", e.value)
+            return AgType("Pointer", e.value)
         if e.op == "free":
             ty = self.expr(e.children[0], env)
             if ty.name not in ("Pointer", "Null"): raise AgError(f"line {e.line}: free requires a pointer")
             if ty.name == "Pointer" and ty.element.const:
                 raise AgError(f"line {e.line}: free cannot discard const")
-            return Type("void")
+            return AgType("void")
         if e.op=="literal":
-            return Type("bool") if isinstance(e.value,bool) else Type("int")
+            return AgType("bool") if isinstance(e.value,bool) else AgType("int")
         if e.op=="name":
             for scope in reversed(env):
                 if e.value in scope: return scope[e.value]
@@ -1329,7 +1395,7 @@ class Checker:
                 given[n] = self.expr_expected(x, expected[n], env)
             if set(given) != set(expected): raise AgError(f"line {e.line}: incomplete {e.value} initializer")
             for n, t in expected.items(): self.same(t, given[n], e.line)
-            return Type(e.value)
+            return AgType(e.value)
         if e.op=="compound_literal":
             if e.children[0].op not in ("array_init", "char_init"):
                 e.value = self.initialize(e.value, e.children[0], env)
@@ -1340,7 +1406,7 @@ class Checker:
             if t.name not in self.structs or e.value not in self.structs[t.name]: raise AgError(f"line {e.line}: unknown field {e.value} on {t}")
             return t.member(self.structs[t.name][e.value])
         if e.op in ("index", "pointer_index"):
-            t=self.expr(e.children[0],env); self.same(Type("int"),self.expr(e.children[1],env),e.line)
+            t=self.expr(e.children[0],env); self.same(AgType("int"),self.expr(e.children[1],env),e.line)
             if t.name == "Pointer": e.op = "pointer_index"
             elif t.name == "Array": e.value = t.length
             else: raise AgError(f"line {e.line}: indexing requires an array or pointer")
@@ -1367,8 +1433,8 @@ class Checker:
                     if e.value not in ("++", "--", "+=", "-="):
                         raise AgError("invalid pointer update")
                 else:
-                    self.same(Type("int"), target, e.line)
-                if e.op == "assign": self.same(Type("int"), self.expr(e.children[1], env), e.line)
+                    self.same(AgType("int"), target, e.line)
+                if e.op == "assign": self.same(AgType("int"), self.expr(e.children[1], env), e.line)
                 e.byte_target = target.name == "char"
             return target
         if e.op == "comma":
@@ -1376,47 +1442,47 @@ class Checker:
             return self.converted(e.children[1], env)
         if e.op == "conditional":
             cond, yes, no = e.children
-            self.same(Type("bool"), self.expr(cond, env), e.line)
+            self.same(AgType("bool"), self.expr(cond, env), e.line)
             a, b = self.converted(yes, env), self.converted(no, env)
-            if a.name in ("int", "char") and b.name in ("int", "char"): return Type("int")
+            if a.name in ("int", "char") and b.name in ("int", "char"): return AgType("int")
             if a.name == "Null": a, b = b, a
             if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             self.same(a, b, e.line)
             return a
         if e.op=="unary":
-            t=self.expr(e.children[0],env); want=Type("bool") if e.value=="!" else Type("int"); self.same(want,t,e.line); return want
+            t=self.expr(e.children[0],env); want=AgType("bool") if e.value=="!" else AgType("int"); self.same(want,t,e.line); return want
         if e.op=="binary":
             op = e.value
             a, b = (self.converted(child, env) for child in e.children)
-            if a.name == "char": a = Type("int")
-            if b.name == "char": b = Type("int")
+            if a.name == "char": a = AgType("int")
+            if b.name == "char": b = AgType("int")
             if op in ("+", "-") and a.name == "Pointer" and b.name == "int": return a
             if op == "+" and a.name == "int" and b.name == "Pointer": return b
             if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             if op in ("-", "<", "<=", ">", ">=") and a.name == b.name == "Pointer":
                 self.same(a, b, e.line)
-                return Type("int" if op == "-" else "bool")
-            if op in ("&&","||"): self.same(Type("bool"),a,e.line); self.same(a,b,e.line); return Type("bool")
+                return AgType("int" if op == "-" else "bool")
+            if op in ("&&","||"): self.same(AgType("bool"),a,e.line); self.same(a,b,e.line); return AgType("bool")
             if op in ("==","!="):
                 if a.name == "Null": a, b = b, a
                 self.same(a,b,e.line)
                 if not self.comparable(a): raise AgError(f"line {e.line}: {a} does not support equality")
-                return Type("bool")
-            self.same(Type("int"),a,e.line); self.same(a,b,e.line)
-            return Type("bool") if op in ("<","<=",">",">=") else Type("int")
+                return AgType("bool")
+            self.same(AgType("int"),a,e.line); self.same(a,b,e.line)
+            return AgType("bool") if op in ("<","<=",">",">=") else AgType("int")
         raise AgError(f"line {e.line}: unsupported expression {e.op}")
     def comparable(self,ty):
         if ty.name in ("int","bool","char","Pointer","Null"): return True
         return ty.name in self.structs and all(self.comparable(t) for t in self.structs[ty.name].values())
 
 
-class Program:
+class AgProgram:
     """Checked AgLang source with reusable Python-callable functions."""
     def __init__(self, structs, funcs):
         self._structs, self._funcs = structs, funcs
 
-    def create_vm(self, *, memory_limit=8_000_000) -> VM:
-        return VM(self, memory_limit=memory_limit)
+    def create_vm(self, *, memory_limit=8_000_000) -> AgVM:
+        return AgVM(self, memory_limit=memory_limit)
 
     def _resolve(self, name, params, returns):
         function = self._funcs.get(name)
@@ -1428,8 +1494,8 @@ class Program:
                           f"{function.returns} {name}({', '.join(map(str, types))})")
         return function
 
-    def function(self, name: str, *, params: tuple[Type, ...] | None = None,
-                 returns: Type | None = None) -> Callable[..., object]:
+    def function(self, name: str, *, params: tuple[AgType, ...] | None = None,
+                 returns: AgType | None = None) -> Callable[..., object]:
         """Bind a source function, optionally requiring an exact signature."""
         function = self._resolve(name, params, returns)
         checker = Checker(self._structs, self._funcs)
@@ -1447,9 +1513,9 @@ class Program:
 @dataclass(frozen=True, repr=False, init=False)
 class AgRef:
     """A typed view of a VM location. Obtain references from a VM or callback."""
-    _vm: VM
+    _vm: AgVM
     _loc: Location
-    type: Type
+    type: AgType
 
     def __init__(self):
         raise TypeError("obtain AgRef from a VM or a host callback")
@@ -1521,7 +1587,7 @@ class AgRef:
         for index in range(len(self)): yield self[index]
 
 
-class VM:
+class AgVM:
     """One memory space shared across sequential calls to a checked program."""
     def __init__(self, program, *, memory_limit=8_000_000):
         if type(memory_limit) is not int or memory_limit < 1:
@@ -1572,7 +1638,7 @@ class VM:
 
     def _allocate(self, ty, count, values=None):
         ctx = self._context()
-        if isinstance(ty, str): ty = Type(ty)
+        if isinstance(ty, str): ty = AgType.parse(ty)
         Checker(self.program._structs, self.program._funcs).type_exists(ty)
         if type(count) is not int or count < 1: raise AgError("allocation count must be positive")
         if count > self._memory.limit - self._memory.used: raise AgError("VM memory limit exceeded")
@@ -1620,7 +1686,7 @@ class VM:
             self._active = None
 
 
-def compile(source: str, *, modules: Mapping[str, HostModule] | None = None) -> Program:
+def compile(source: str, *, modules: Mapping[str, HostModule] | None = None) -> AgProgram:
     """Parse and check source once, without requiring a main function."""
     phase = "lexical"
     parser = checker = None
@@ -1632,7 +1698,7 @@ def compile(source: str, *, modules: Mapping[str, HostModule] | None = None) -> 
         phase = "static semantic"
         checker = Checker(structs, funcs)
         checker.check()
-        return Program(structs, funcs)
+        return AgProgram(structs, funcs)
     except AgError as exc:
         line = checker.line if checker else parser.t.line if parser else 1
         raise AgError(f"{phase} error (near line {line}): {exc}") from None

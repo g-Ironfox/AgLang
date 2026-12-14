@@ -46,6 +46,11 @@ typed pointers, checked 64-bit arithmetic, `sizeof`, `strlen`, and `strcmp`. Ext
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
+Python hosts use `AgProgram`, `AgVM`, and `AgType`. Build a signature with
+`AgType.parse("const Observation *")` or compose it from constructors such as
+`AgType.pointer(AgType.struct("Observation", const=True))`. See the
+[signature examples](docs/python-api.md#building-signatures).
+
 ### Type qualifiers
 
 Parameters are mutable local copies by default. `const int *p` lets a function
@@ -88,7 +93,7 @@ and call it from Python whenever the application needs a decision:
 ```python
 import aglang
 
-integer = aglang.Type("int")
+integer = aglang.AgType.int()
 engine = aglang.HostModule({}, {
     "nearest_target": aglang.HostFunction((), integer, lambda: 42),
 })
@@ -100,8 +105,8 @@ program = aglang.compile('''
         return (Decision){ .target = nearest_target(), .retreat = obs.hp < 20 };
     }
 ''', modules={"engine": engine})
-decide = program.function("decide", params=(aglang.Type("Observation"),),
-                          returns=aglang.Type("Decision"))
+decide = program.function("decide", params=(aglang.AgType.struct("Observation"),),
+                          returns=aglang.AgType.struct("Decision"))
 assert decide({"hp": 18}) == {"target": 42, "retreat": True}
 assert decide({"hp": 35}) == {"target": 42, "retreat": False}
 ```
@@ -132,7 +137,7 @@ assert not value.valid
 
 - `vm.alloc(T, count=1)` zero-initializes storage. `vm.array(T, values)` copies
   a nonempty Python list into a new buffer. Use `None` and count zero for empty
-  input. `T` accepts a type name or `Type` object.
+  input. `T` accepts a type name or `AgType` object.
 - `AgRef` supports `read()`, `write(value)`, `ref[i]`, `ref[i] = value`,
   `len(ref)`, `offset(i)`, `field(name)`, `type`, and `valid`. Reads of
   structures and arrays produce copies. Pointer fields remain references.
@@ -141,7 +146,7 @@ assert not value.valid
   On exit, the helper frees any `frame.alloc` and `frame.array` allocations still
   live, including when an exception occurs. You can free them early with `vm.free`. AgLang `free`
   releases only AgLang `alloc` objects. Closing the VM invalidates every reference.
-- Use `Type("Pointer", Type("int"))` to declare an `int *` host parameter or
+- Use `AgType.parse("int *")` to declare an `int *` host parameter or
   return value. Both directions accept a live, correctly typed `AgRef` from the
   current VM or `None` for `NULL`. A callback can borrow a local address only
   while its scope is alive.
@@ -208,7 +213,7 @@ the host registers that module. The API key never appears in AgLang source or
 error messages. Network access still needs to be restricted by the embedding
 application when running untrusted programs.
 
-Other host modules can use `HostModule`, `HostFunction`, and `Type`, then be
+Other host modules can use `HostModule`, `HostFunction`, and `AgType`, then be
 passed to `run(..., modules={"name": module})`. Imported declarations undergo
 the same static type checks as AgLang declarations; host arguments and return
 values are validated at the call boundary.
@@ -219,8 +224,8 @@ Execution dispatches through one ID-indexed function table to an AgLang body
 or a Python implementation; host functions do not intercept calls by name.
 IDs are internal to one parsed program, not persistent module identifiers.
 
-Each `HostFunction` declares a tuple of parameter `Type` objects, a return
-`Type`, and a Python callable. Structure declarations in `HostModule.structs`
+Each `HostFunction` declares a tuple of parameter `AgType` objects, a return
+`AgType`, and a Python callable. Structure declarations in `HostModule.structs`
 are ordered: fields may reference primitives and previously declared structures.
 The callable receives structures as dictionaries and array parameters as
 `AgRef` pointers. Fixed array fields map to exact-length lists. Use `None` for `void` results.

@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from aglang import AgError, HostFunction, HostModule, Type, run
+from aglang import AgError, HostFunction, HostModule, AgType, run
 
 
 def scripted_model(messages):
@@ -20,9 +20,9 @@ def scripted_model(messages):
 
 
 def create_react_module(model=scripted_model, *, report=print):
-    text = Type("Pointer", Type("char", const=True))
-    buffer = Type("Pointer", Type("char"))
-    history_type = Type("Pointer", Type("ReactTurn", const=True))
+    text = AgType.parse("const char *")
+    buffer = AgType.parse("char *")
+    history_type = AgType.parse("const ReactTurn *")
 
     def next_step(question, history, count, action, argument):
         messages = [
@@ -68,10 +68,10 @@ def create_react_module(model=scripted_model, *, report=print):
             "ReactTurn": {"argument": text, "observation": text},
         },
         functions={
-            "next_step": HostFunction((text, history_type, Type("int"), buffer, buffer),
-                                      Type("void"), next_step),
-            "lookup": HostFunction((text, buffer), Type("void"), lookup),
-            "report": HostFunction((text, text), Type("void"),
+            "next_step": HostFunction((text, history_type, AgType.int(), buffer, buffer),
+                                      AgType.void(), next_step),
+            "lookup": HostFunction((text, buffer), AgType.void(), lookup),
+            "report": HostFunction((text, text), AgType.void(),
                                    lambda label, value: report(f"{label.read_cstr()}: {value.read_cstr()}")),
         },
     )

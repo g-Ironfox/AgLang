@@ -1,6 +1,6 @@
 import unittest
 
-from aglang import AgError, HostFunction, HostModule, Type, compile, run
+from aglang import AgError, HostFunction, HostModule, AgType, compile, run
 
 
 class ArrayTests(unittest.TestCase):
@@ -68,7 +68,7 @@ class ArrayTests(unittest.TestCase):
             seen.append(p)
             p[1] = 42
             return p.offset(1)
-        ptr = Type('Pointer', Type('int'))
+        ptr = AgType('Pointer', AgType('int'))
         host = HostModule({}, {'mutate': HostFunction((ptr,), ptr, mutate)})
         self.assertEqual(run('''import api; int main() {
             int a[3]; int *p = mutate(a + 1);
@@ -96,7 +96,7 @@ class ArrayTests(unittest.TestCase):
         program = compile("""
             void set_cell(int rows[][3], int col) { rows[1][col] = 42; }
         """)
-        row = Type('Array', Type('int'), 3)
+        row = AgType('Array', AgType('int'), 3)
         with program.create_vm() as vm:
             matrix = vm.array(row, [[1, 2, 3], [4, 5, 6]])
             set_cell = vm.function('set_cell')
@@ -115,7 +115,7 @@ class ArrayTests(unittest.TestCase):
         with self.assertRaises(AgError): compile('struct S { int a[]; }')
         with self.assertRaises(AgError): compile('int *f() { int a[2]; return a; }')
         with compile('').create_vm() as vm:
-            with self.assertRaises(AgError): vm.alloc(Type('List', Type('int')))
+            with self.assertRaises(AgError): vm.alloc(AgType('List', AgType('int')))
 
     def test_runtime_bounds_and_provenance(self):
         for code in ['return *(a + 2);', 'return *(a - 1);', 'return a[-1];',
@@ -192,8 +192,8 @@ class ArrayTests(unittest.TestCase):
         def fill(rows):
             seen.append(rows)
             rows[1] = [40, 2]
-        row = Type('Array', Type('int'), 2)
-        host = HostModule({}, {'fill': HostFunction((Type('Pointer', row),), Type('void'), fill)})
+        row = AgType('Array', AgType('int'), 2)
+        host = HostModule({}, {'fill': HostFunction((AgType('Pointer', row),), AgType('void'), fill)})
         program = compile('''import api;
             int total(int (*p)[2]) { fill(p); return p[1][0] + p[1][1]; }
             int main() { return total((int[][2]){0, 0, 0}); }

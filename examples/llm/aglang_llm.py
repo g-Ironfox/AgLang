@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from aglang import AgError, HostFunction, HostModule, Type, run
+from aglang import AgError, HostFunction, HostModule, AgType, run
 
 
 def create_chat_client(api_key: str, *, base_url: str = "https://api.deepseek.com",
@@ -80,8 +80,8 @@ def create_chat_client(api_key: str, *, base_url: str = "https://api.deepseek.co
 def create_llm_module(api_key: str, **options) -> HostModule:
     chat = create_chat_client(api_key, **options)
 
-    text = Type("Pointer", Type("char", const=True))
-    output = Type("Pointer", Type("char"))
+    text = AgType.parse("const char *")
+    output = AgType.parse("char *")
 
     def llm_chat(config, messages, count, answer):
         if config is None or messages is None or not 0 < count <= len(messages):
@@ -94,13 +94,13 @@ def create_llm_module(api_key: str, **options) -> HostModule:
 
     return HostModule(
         structs={
-            "LLMConfig": {"model": text, "max_tokens": Type("int")},
+            "LLMConfig": {"model": text, "max_tokens": AgType.int()},
             "LLMMessage": {"role": text, "content": text},
         },
         functions={"llm_chat": HostFunction(
-            (Type("Pointer", Type("LLMConfig", const=True)),
-             Type("Pointer", Type("LLMMessage", const=True)), Type("int"), output),
-            Type("void"), llm_chat,
+            (AgType.parse("const LLMConfig *"),
+             AgType.parse("const LLMMessage *"), AgType.int(), output),
+            AgType.void(), llm_chat,
         )},
     )
 

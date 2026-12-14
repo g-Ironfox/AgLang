@@ -1,6 +1,6 @@
 import unittest
 
-from aglang import AgError, HostFunction, HostModule, Type, compile, run
+from aglang import AgError, HostFunction, HostModule, AgType, compile, run
 
 
 class QualifierTests(unittest.TestCase):
@@ -78,7 +78,7 @@ class QualifierTests(unittest.TestCase):
         with program.create_vm() as vm:
             data = vm.array('Item', [{'x': 1}, {'x': 2}])
             view = vm.function('view')(data)
-            self.assertEqual(view.type, Type('Item', const=True))
+            self.assertEqual(view.type, AgType('Item', const=True))
             with self.assertRaises(AgError): view[1] = {'x': 0}
             with self.assertRaises(AgError): view.field('x').write(0)
             with self.assertRaises(AgError): vm.function('update')(view)
@@ -86,11 +86,11 @@ class QualifierTests(unittest.TestCase):
             self.assertEqual(view[0], {'x': 2})
 
     def test_readonly_callback_and_result_validation(self):
-        text = Type('Pointer', Type('char', const=True))
-        output = Type('Pointer', Type('char'))
+        text = AgType('Pointer', AgType('char', const=True))
+        output = AgType('Pointer', AgType('char'))
         seen = []
         host = HostModule({}, {
-            'inspect': HostFunction((text,), Type('void'), seen.append),
+            'inspect': HostFunction((text,), AgType('void'), seen.append),
             'strip': HostFunction((text,), output, lambda p: p),
         })
         program = compile('''import api;

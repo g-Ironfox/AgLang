@@ -1,11 +1,11 @@
 """Optional scoped cleanup for Python-owned AgLang allocations."""
-from aglang import AgError, AgRef, VM
+from aglang import AgError, AgRef, AgVM
 
 
 class Arena:
     """Release the remaining allocations together at close or context exit."""
 
-    def __init__(self, vm: VM):
+    def __init__(self, vm: AgVM):
         self._vm = vm
         self._refs: list[AgRef] = []
         self._closed = False

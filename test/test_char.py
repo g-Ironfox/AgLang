@@ -1,6 +1,6 @@
 import unittest
 
-from aglang import AgError, Type, compile, run
+from aglang import AgError, AgType, compile, run
 
 
 class CharTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class CharTests(unittest.TestCase):
             with self.assertRaises(AgError): text.write(256)
             with self.assertRaises(AgError): text.write_cstr('a\0b')
             with self.assertRaises(AgError): vm.array('char', [255, 0]).read_cstr()
-            with self.assertRaises(AgError): vm.alloc(Type('str'))
+            with self.assertRaises(AgError): vm.alloc(AgType('str'))
         self.assertFalse(literal.valid)
 
     def test_invalid_buffers_and_removed_syntax(self):

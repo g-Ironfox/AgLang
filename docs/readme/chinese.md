@@ -61,13 +61,13 @@ assert not total.valid
 Python 用 `HostFunction` 声明参数类型、返回类型和实现，再用 `HostModule` 公开函数。AgLang 源码必须显式 `import` 对应模块。下面的回调在局部变量有效时修改它。
 
 ```python
-from aglang import HostFunction, HostModule, Type, run
+from aglang import HostFunction, HostModule, AgType, run
 
 def increment(ref):
     ref.write(ref.read() + 1)
 
-ptr = Type("Pointer", Type("int"))
-tools = HostModule({}, {"increment": HostFunction((ptr,), Type("void"), increment)})
+ptr = AgType.parse("int *")
+tools = HostModule({}, {"increment": HostFunction((ptr,), AgType.void(), increment)})
 source = "import tools; int main() { int n = 41; increment(&n); return n; }"
 assert run(source, modules={"tools": tools}) == 42
 ```
@@ -87,11 +87,24 @@ assert run(source, modules={"tools": tools}) == 42
 
 Python 侧使用 `buf = vm.alloc("char", 7)` 分配空间，`buf.write_cstr("你好")` 写入文本，`buf.read_cstr()` 读回文本。缓冲区需要为终止符多留一个字节。空间不足会报错。
 
+## Python 类型声明
+
+`aglang.compile()` 返回 `AgProgram`，`program.create_vm()` 创建 `AgVM`。宿主函数签名使用 `AgType`。`AgType.parse()` 接受不带变量名的类型，结构体名称在具体程序中校验。
+
+```python
+from aglang import AgType
+
+rows = AgType.parse("const int (*)[4]")
+assert rows == AgType.pointer(AgType.array(AgType.int(const=True), 4))
+```
+
+`vm.alloc("int[4]", 3)` 可直接分配三行四列的矩阵。声明数组形参时使用退化后的指针类型。
+
 ## 类型限定符
 
 普通形参是可修改的局部副本。`const int *p` 允许移动指针，只能读取元素。`int *const p` 固定指针，允许修改元素。`const int *const p` 同时限制两者。`int const` 和 `const int` 等价。
 
-`const` 结构体的字段和内嵌数组只读，指针字段指向的数据仍按该字段的声明决定是否可写。Python 注册 `const int *` 使用 `Type("Pointer", Type("int", const=True))`。回调收到的只读 `AgRef` 不能写入，但宿主保留的可写引用仍能更新数据。
+`const` 结构体的字段和内嵌数组只读，指针字段指向的数据仍按该字段的声明决定是否可写。Python 注册 `const int *` 使用 `AgType.parse("const int *")`。回调收到的只读 `AgRef` 不能写入，但宿主保留的可写引用仍能更新数据。
 
 ## 表达式
 
@@ -120,7 +133,7 @@ int main() {
 - `int *p = (int[]){1, 2, 3}` 指向可写的数组复合字面量。离开所在代码块后，该指针和借用该数组的 `AgRef` 都会失效。
 - 函数参数 `int a[]` 和 `int a[4]` 都按 `int *a` 处理。请在调用方计算长度并传入。函数内的 `sizeof(a)` 只返回指针大小。`sizeof` 使用 VM 定义的逻辑字节数。
 - `int *p = a` 等同于 `int *p = &a[0]`。指针按元素偏移，允许用 `&a[N]` 指向长度为 `N` 的数组末尾后一位以便比较，解引用时仍检查边界。数组不能整体赋值或直接返回。
-- Python 注册数组参数使用 `Type("Pointer", Type("int"))`，调用时传入 `AgRef`。结构体内的 `int a[4]` 使用 `Type("Array", Type("int"), 4)`，对应恰好四个元素的 Python 列表。
+- Python 注册数组参数使用 `AgType.parse("int *")`，调用时传入 `AgRef`。结构体内的 `int a[4]` 使用 `AgType.parse("int[4]")`，对应恰好四个元素的 Python 列表。
 
 ## 运行示例与测试
 

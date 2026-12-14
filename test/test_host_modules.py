@@ -1,14 +1,14 @@
 import unittest
 from unittest.mock import Mock
 
-from aglang import AgError, Checker, HostFunction, HostModule, Interpreter, Parser, Program, Type, compile, run
+from aglang import AgError, Checker, HostFunction, HostModule, Interpreter, Parser, AgProgram, AgType, compile, run
 
 
 class HostModuleTests(unittest.TestCase):
     def module(self, implementation, returns=None):
         return HostModule(
-            {"Point": {"x": Type("int")}},
-            {"move": HostFunction((Type("Point"),), returns or Type("Point"), implementation)},
+            {"Point": {"x": AgType("int")}},
+            {"move": HostFunction((AgType("Point"),), returns or AgType("Point"), implementation)},
         )
 
     def test_structs_round_trip_and_argument_isolation(self):
@@ -57,14 +57,14 @@ class HostModuleTests(unittest.TestCase):
                                   (Mock(return_value=256), "0..255")]:
             with self.subTest(pattern=pattern), self.assertRaisesRegex(AgError, pattern):
                 run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
-                    modules={"demo": self.module(callback, Type("char"))})
+                    modules={"demo": self.module(callback, AgType("char"))})
 
     def test_void_and_array_arguments(self):
         def change(values):
             values[0] = 9
         module = HostModule({}, {
-            "change": HostFunction((Type("Pointer", Type("int")),), Type("void"), change),
-            "noop": HostFunction((), Type("void"), lambda: None),
+            "change": HostFunction((AgType("Pointer", AgType("int")),), AgType("void"), change),
+            "noop": HostFunction((), AgType("void"), lambda: None),
         })
         self.assertEqual(run('''import demo; int main() {
             int xs[] = {1}; change(xs);
@@ -78,9 +78,9 @@ class HostModuleTests(unittest.TestCase):
             obs['ids'][0] += 1
             return obs
 
-        integer = Type('int')
-        observation = Type('Observation')
-        engine = HostModule({'Observation': {'ids': Type('Array', integer, 1)}}, {
+        integer = AgType('int')
+        observation = AgType('Observation')
+        engine = HostModule({'Observation': {'ids': AgType('Array', integer, 1)}}, {
             'query': HostFunction((observation,), observation, query),
         })
         source = '''import engine;
@@ -89,7 +89,7 @@ class HostModuleTests(unittest.TestCase):
                 return (Decision){ .original = obs.ids[0], .result = query(obs) };
             }'''
         program = compile(source, modules={'engine': engine})
-        decide = program.function('decide', params=(observation,), returns=Type('Decision'))
+        decide = program.function('decide', params=(observation,), returns=AgType('Decision'))
         request = {'ids': [41]}
         first = decide(request)
         self.assertEqual(first, {'original': 41, 'result': {'ids': [42]}})
@@ -128,7 +128,7 @@ class HostModuleTests(unittest.TestCase):
         host_call = funcs["wrapped"].body.children[0].children[0].children[0]
         self.assertEqual(host_call.function_id, funcs["move"].id)
         self.assertEqual(len({function.id for function in funcs.values()}), len(funcs))
-        interpreter = Interpreter(Program(structs, funcs).create_vm())
+        interpreter = Interpreter(AgProgram(structs, funcs).create_vm())
         main_id = funcs["main"].id
         wrapped_call.value.value = "missing_source_name"
         host_call.value.value = "missing_host_name"

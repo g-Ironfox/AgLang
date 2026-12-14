@@ -12,8 +12,8 @@ See the [language guide](language-design.md) for AgLang syntax.
 | `program.function(name)` | Named source function with a pointer-free signature | Reuse checked code with a fresh VM per call |
 | `vm.function(name)` | Named source function, including pointer parameters and results | Reuse checked code and allocations until the host closes the VM |
 
-`aglang.compile(source, modules=...)` checks the whole source and returns a
-`Program`. Embedded scripts may omit `main`. Both binding methods accept
+`aglang.compile(source, modules=...)` checks the whole source and returns an
+`AgProgram`. Embedded scripts may omit `main`. Both binding methods accept
 optional `params` and `returns` keywords to verify the exact signature before
 execution. Call the resulting Python function with positional arguments.
 
@@ -21,7 +21,7 @@ execution. Call the resulting Python function with positional arguments.
 import aglang
 
 program = aglang.compile("int square(int n) { return n * n; }")
-integer = aglang.Type("int")
+integer = aglang.AgType.int()
 square = program.function("square", params=(integer,), returns=integer)
 assert square(6) == 36
 ```
@@ -39,7 +39,7 @@ the buffer in place. AgLang then reads the updated scores and increments the
 persistent total. The final call passes an empty input with count zero.
 
 ```python
-from aglang import AgRef, HostFunction, HostModule, Type, compile
+from aglang import AgRef, HostFunction, HostModule, AgType, compile
 from aglang_arena import Arena
 
 
@@ -48,10 +48,10 @@ def normalize(scores: AgRef | None, count: int) -> None:
         scores[i] = max(0, scores[i])
 
 
-integer = Type("int")
-ptr = Type("Pointer", integer)
+integer = AgType.int()
+ptr = AgType.pointer(integer)
 tools = HostModule(structs={}, functions={
-    "normalize": HostFunction((ptr, integer), Type("void"), normalize),
+    "normalize": HostFunction((ptr, integer), AgType.void(), normalize),
 })
 program = compile('''
     import tools;
@@ -64,7 +64,7 @@ program = compile('''
 ''', modules={"tools": tools})
 
 with program.create_vm() as vm:
-    update = vm.function("update", params=(ptr, ptr, integer), returns=Type("void"))
+    update = vm.function("update", params=(ptr, ptr, integer), returns=AgType.void())
     total = vm.alloc("int")
     for values in ([10, -4, 5], [27, -1], []):
         with Arena(vm) as frame:
@@ -80,26 +80,50 @@ assert not total.valid
 `HostFunction` requires an explicit tuple of parameter types, a return type,
 and a callable. Python annotations alone do not register a signature.
 `HostModule.structs` maps structure names to ordered field declarations, e.g.
-`{"Observation": {"position": Type("int")}}`. Declare referenced structures
+`{"Observation": {"position": AgType.int()}}`. Declare referenced structures
 before using them in host fields. Register only the modules a script needs.
+
+## Building signatures
+
+`AgProgram.create_vm()` returns an `AgVM`. Use `AgType` objects for
+`HostFunction` declarations and exact `params` and `returns` checks.
+`AgType.parse()` accepts one type without a variable name or semicolon.
+
+```python
+from aglang import AgType
+
+row_pointer = AgType.parse("const int (*)[4]")
+assert row_pointer == AgType.pointer(AgType.array(AgType.int(const=True), 4))
+assert AgType.parse("int *const") == AgType.pointer(AgType.int(), const=True)
+assert AgType.parse("const Observation *") == AgType.pointer(
+    AgType.struct("Observation", const=True)
+)
+```
+
+Structure names are symbolic until checked against a specific program.
+Array lengths must be fixed. For an AgLang parameter `int rows[][4]`,
+use the adjusted pointer type `AgType.parse("int (*)[4]")`. Function
+pointers and `void *` are unsupported. `vm.alloc` and `vm.array` also
+accept these type strings directly, as in `vm.alloc("int[4]", 3)` for
+three rows of four integers.
 
 ## Type mapping
 
 | AgLang | Python declaration | Python value |
 | --- | --- | --- |
-| `int` | `Type("int")` | Signed 64-bit `int`, excluding `bool` |
-| `bool` | `Type("bool")` | `bool` |
-| `char` | `Type("char")` | Python integer from 0 to 255 |
-| `char *` | `Type("Pointer", Type("char"))` | `AgRef` to bytes, or `None` |
-| `State` | `Type("State")` | `dict` with exactly the declared fields |
-| `int items[3]` inside a structure | `Type("Array", Type("int"), 3)` | A copied `list` of exactly three integers |
-| `int *` | `Type("Pointer", Type("int"))` | Live `AgRef` to `int` in this VM, or `None` for `NULL` |
-| `const int *` | `Type("Pointer", Type("int", const=True))` | Read-only `AgRef` or `None` |
-| `int *const` | `Type("Pointer", Type("int"), const=True)` | Fixed pointer binding with a writable target |
-| `void` | `Type("void")` | `None` as a result |
+| `int` | `AgType.int()` | Signed 64-bit `int`, excluding `bool` |
+| `bool` | `AgType.bool()` | `bool` |
+| `char` | `AgType.char()` | Python integer from 0 to 255 |
+| `char *` | `AgType.parse("char *")` | `AgRef` to bytes, or `None` |
+| `State` | `AgType.struct("State")` | `dict` with exactly the declared fields |
+| `int items[3]` inside a structure | `AgType.array(AgType.int(), 3)` | A copied `list` of exactly three integers |
+| `int *` | `AgType.parse("int *")` | Live `AgRef` to `int` in this VM, or `None` for `NULL` |
+| `const int *` | `AgType.parse("const int *")` | Read-only `AgRef` or `None` |
+| `int *const` | `AgType.parse("int *const")` | Fixed pointer binding with a writable target |
+| `void` | `AgType.void()` | `None` as a result |
 
 For exact signature checks, place `const=True` at the declared level. For
-`const int rows[][3]`, the pointed-to row is `Type("Array", Type("int", const=True), 3)`.
+`const int rows[][3]`, the pointed-to row is `AgType.parse("const int[3]")`.
 A writable reference can be passed to a read-only parameter. A read-only
 reference cannot be passed or returned as a writable pointer. This applies in
 both directions, including callbacks and pointer fields.
@@ -112,8 +136,8 @@ replaced, but the pointee follows the field's own declared type.
 The same mapping applies to parameters and results in either direction.
 Array parameters such as `int items[]` and `int items[3]` use the `int *`
 signature. Register a pointer, bind with `vm.function`, and pass an `AgRef`
-plus an explicit length. For `int rows[][3]` or `int (*rows)[3]`, use `Type("Pointer", row)`
-where `row = Type("Array", Type("int"), 3)`. Create the buffer with
+plus an explicit length. For `int rows[][3]` or `int (*rows)[3]`, use `AgType.pointer(row)`
+where `row = AgType.array(AgType.int(), 3)`. Create the buffer with
 `vm.array(row, [[1, 2, 3], [4, 5, 6]])`. Functions can return a structure
 containing an array. Direct array returns are rejected.
 
@@ -132,13 +156,13 @@ identity and lifetime. A Python integer cannot serve as an address.
   whose fields follow these rules.
 - `vm.array(ty, values)` copies a nonempty Python list into VM storage. Later
   changes to the buffer leave the original Python list unchanged. Both methods
-  accept a type name or a `Type` object.
+  accept a type name or an `AgType` object.
 - `ref.read()` returns a value snapshot. `ref.write(value)` replaces it after
   checking the type. `ref.field(name)` gives a live reference to a field.
 - `ref[i]` reads an element and `ref[i] = value` writes it. `ref.offset(i)`
   gives a reference starting at that element. Indices are nonnegative and
   strictly less than `len(ref)`, the remaining number of accessible elements.
-  A field reference has length one. `ref.type` gives the target `Type`.
+  A field reference has length one. `ref.type` gives the target `AgType`.
 - `ref.valid` reports whether the target is still live. Other references stored
   inside it can expire independently. Release storage only at its base.
 

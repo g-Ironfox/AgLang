@@ -1,6 +1,6 @@
 import unittest
 
-from aglang import AgError, HostFunction, HostModule, Type, compile, run
+from aglang import AgError, HostFunction, HostModule, AgType, compile, run
 
 
 class ExpressionTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class ExpressionTests(unittest.TestCase):
         def mark(v):
             calls.append(v)
             return v
-        t = Type('int')
+        t = AgType('int')
         host = HostModule({}, {'mark': HostFunction((t,), t, mark)})
         self.assertEqual(run('''import api; int main() {
             int a[] = {1, 20};

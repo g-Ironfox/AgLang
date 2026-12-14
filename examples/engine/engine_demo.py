@@ -1,14 +1,14 @@
 """The Python host owns the frame loop and applies decisions made by AgLang."""
 from pathlib import Path
 
-from aglang import HostFunction, HostModule, Type, compile
+from aglang import HostFunction, HostModule, AgType, compile
 
 
 def compile_engine(can_move):
-    integer = Type("int")
+    integer = AgType.int()
     engine = HostModule(
         structs={"Observation": {"position": integer}},
-        functions={"can_move": HostFunction((integer,), Type("bool"), can_move)},
+        functions={"can_move": HostFunction((integer,), AgType.bool(), can_move)},
     )
     source = Path(__file__).with_name("engine.ag").read_text(encoding="utf-8")
     return compile(source, modules={"engine": engine})
@@ -19,8 +19,8 @@ def main():
     with program.create_vm() as vm:
         decide = vm.function(
             "decide",
-            params=(Type("Pointer", Type("AgentState")), Type("Pointer", Type("Observation", const=True))),
-            returns=Type("Decision"),
+            params=(AgType.parse("AgentState *"), AgType.parse("const Observation *")),
+            returns=AgType.struct("Decision"),
         )
         state = vm.alloc("AgentState")
         obs = vm.alloc("Observation")
