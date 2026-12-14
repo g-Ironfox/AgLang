@@ -37,7 +37,7 @@ class HostModuleTests(unittest.TestCase):
             '#include <demo.h>\nstruct Point { int x; } int main() { return 0; }',
             '#include <demo.h>\nint move() { return 0; } int main() { return 0; }',
             'int main() { move(1); return 0; }\n#include <demo.h>',
-            '#include <demo.h>\nint main() { move((Point){ .x = 1 }); return true; }',
+            '#include <demo.h>\nint main() { move((Point){ .x = 1 }); return NULL; }',
         ]:
             with self.subTest(source=source), self.assertRaises(AgError): run(source, modules=modules)
         callback.assert_not_called()

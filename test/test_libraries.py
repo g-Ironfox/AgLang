@@ -35,7 +35,7 @@ class LibraryTests(unittest.TestCase):
             ({}, 'unknown AgLang library'),
             ({'a': 'int main() { return 0; }'}, 'cannot define main'),
             ({'a': '#include "b.h"', 'b': '#include "a.h"'}, 'a -> b -> a'),
-            ({'a': 'int f() { return true; }'}, 'a.h'),
+            ({'a': 'int f() { return NULL; }'}, 'a.h'),
             ({'a': 'int f() { return 0; } int f() { return 1; }'}, 'duplicate'),
             ({'a': 10}, 'source text'),
             ({'a': ' ' * 1_000_000}, 'combined source'),

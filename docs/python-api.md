@@ -140,6 +140,8 @@ three rows of four integers.
 | AgLang | Python declaration | Python value |
 | --- | --- | --- |
 | `int` | `AgType.int()` | Signed 64-bit `int`, excluding `bool` |
+| `float` | `AgType.float()` | Finite Python float rounded to binary32 |
+| `double` | `AgType.double()` | Finite Python float (binary64) |
 | `bool` | `AgType.bool()` | `bool` |
 | `char` | `AgType.char()` | Python integer from 0 to 255 |
 | `char *` | `AgType.parse("char *")` | `AgRef` to bytes, or `None` |

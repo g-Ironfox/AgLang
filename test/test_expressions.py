@@ -96,8 +96,8 @@ class ExpressionTests(unittest.TestCase):
     def test_invalid_operands(self):
         for code in ('1++;', 'int i = 0; (i++)++;', 'int i = 0; (i = 2) = 3;',
                      'const int x = 0; ++x;', 'bool b = true; b++;', 'int a[2]; a++;',
-                     'int *p = NULL; p <<= 1;', 'true ? 1 : false;', '1 ? 2 : 3;',
-                     'true ? 1 : missing;', 'int n = true & false;'):
+                     'int *p = NULL; p <<= 1;', 'true ? 1 : NULL;', 'NULL ? 2 : NULL;',
+                     'true ? 1 : missing;', 'int n = 1.0 & false;'):
             with self.subTest(code=code), self.assertRaisesRegex(AgError, 'static semantic'):
                 compile('int main() {' + code + 'return 0; }')
 

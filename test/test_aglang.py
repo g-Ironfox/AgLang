@@ -104,26 +104,26 @@ class InterpreterTests(unittest.TestCase):
     def test_static_errors_even_in_unexecuted_code(self):
         programs = [
             'int main() { if (false) { int x = "bad"; } return 1; }',
-            'int main() { return 1; bool x = 3; }',
+            'int main() { return 1; int x = NULL; }',
             'int main() { const int x = 1; x = 2; return x; }',
-            'int main() { int x = 1; { int x = 2; } return x; }',
-            'int main() { if (1) { return 1; } return 0; }',
+            'int main() { int x = 1; int x = 2; return x; }',
+            'int main() { if (missing) { return 1; } return 0; }',
             'int main() { return later(); } int later() { return 3; }',
             'int main() { while (true) { return 1; } }',
             'void f() {} int main() { int x = f(); return x; }',
             'int f(const int n) { n = 1; return n; } int main() { return f(2); }',
             'int f(int n, int n) { return n; } int main() { return 0; }',
-            'int main() { bool a[] = {1, true}; return 0; }',
+            'int main() { int a[] = {NULL, true}; return 0; }',
             'int main() { int a[] = {1}; if (a == 1) { return 1; } return 0; }',
             'struct A { int a[1]; } int main() { A a = { .a = {1} }; if (a == a) { return 1; } return 0; }',
             'struct A { int x; } int main() { A a = { .x = 1, .x = 2 }; return 0; }',
-            'struct A { int x; } int main() { A a = { }; return 0; }',
+            'struct A { int x; } int main() { A a = {1, 2}; return 0; }',
             'struct A { A x; } int main() { return 0; }',
             'int main() { str a = "abc"; return a[0]; }',
             'int main() { return 9223372036854775808; }',
             'int main() { return 1; } /* unterminated',
             'int main() { str a = "\\q"; return 0; }',
-            'int main() { 1 + true; return 0; }',
+            'int main() { 1 + NULL; return 0; }',
         ]
         for program in programs:
             with self.subTest(program=program), self.assertRaises(AgError): run(program)
@@ -165,7 +165,7 @@ class InterpreterTests(unittest.TestCase):
 
     def test_diagnostic_phase_and_call_context(self):
         with self.assertRaisesRegex(AgError, 'static semantic error'):
-            run('int main() { return true; }')
+            run('int main() { return NULL; }')
         with self.assertRaisesRegex(AgError, 'syntax error'):
             run('int main() { return 0 }')
         with self.assertRaisesRegex(AgError, 'lexical error'):

@@ -88,7 +88,7 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-struct const if else while for break continue return true false int bool char void NULL alloc free sizeof
+typedef struct enum const if else while do for switch case default break continue return true false int bool char float double void NULL alloc free sizeof
 ```
 
 The built-ins `strlen` and `strcmp` and internal type names `Array`, `Pointer`, and `Null` are reserved.
@@ -129,7 +129,15 @@ Variable declarations, assignments, function-call statements, returns, and struc
 
 `void` marks a function that returns no value. It is not a value type and cannot be used for variables, parameters, fields, or array elements.
 
-Types must match exactly. Only pointers accept `NULL`. Non-array locals require initializers and structure literals must provide every field. `alloc(T)` initializes the allocated storage recursively. In particular, an integer is not a Boolean and cannot be used directly as a condition.
+Numeric assignments, parameters and returns convert to the destination type.
+Arithmetic promotes `char` and `bool` to `int`, then uses `double` if present,
+otherwise `float` if present. Conditions accept numbers and pointers; zero and
+`NULL` are false. Casts such as `(int)x` truncate toward zero. `(void)expr`
+discards a result. Casts cannot reinterpret memory or discard `const`.
+
+`float` rounds to binary32, `double` uses binary64. Non-finite values and
+division by zero are errors. Decimal floating literals support exponents and
+an optional `f` suffix, for example `.5f` and `1.25e-2`.
 
 ```c
 int count = 3;
@@ -140,7 +148,7 @@ int samples[] = {2, 4, 6};
 
 ### Integers
 
-The `int` range is -9223372036854775808 through 9223372036854775807, inclusive. Integer literals use decimal digits; hexadecimal, binary, separators, and floating-point literals are not supported.
+The `int` range is -9223372036854775808 through 9223372036854775807, inclusive. Integer literals are decimal or hexadecimal (`0xFF`).
 
 The minus sign is a unary operator. The direct spelling `-9223372036854775808` is accepted for the minimum integer; its positive magnitude is not a valid standalone `int` literal. Other out-of-range integer literals are compile-time errors.
 
@@ -150,7 +158,7 @@ Assignments, arguments, and return values have value semantics. Updating the arr
 
 ### Pointers
 
-Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write the target, and `p->field` as shorthand for `(*p).field`. A structure may refer to itself through a pointer field but cannot contain itself by value. `NULL` is the only null pointer literal, and pointers cannot be implicitly converted to integers or booleans.
+Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write the target, and `p->field` as shorthand for `(*p).field`. A structure may refer to itself through a pointer field but cannot contain itself by value. `NULL` is the only null pointer literal, and pointers can convert to `bool` but not to integers.
 
 `&` takes the address of a local, parameter, field, array element or dereferenced pointer. It preserves the target’s qualifiers. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
 
@@ -184,7 +192,7 @@ so a non-null pointer may still have expired. For a recursive structure, see
 
 ## Variables and scope
 
-The preferred C-style declaration is a type followed by a name. Only fixed-size arrays can omit the initializer.
+The preferred C-style declaration is a type followed by a name. Multiple declarators can share a base type, as in `int x, *p = &x, a[3];`. Omitted initializers use recursive zero initialization, including null pointers. Unsized arrays still require an initializer.
 
 ```c
 int step = 2;
@@ -223,13 +231,13 @@ Assignment checks the destination type and yields the stored value after convers
 ```c
 const int limit = 10;
 // limit = 20;            // Error: immutable binding.
-// int pending;           // Error: missing initializer.
+int pending;              // Initialized to zero.
 // total = "complete";    // Error: incompatible type.
 ```
 
 Each block creates a lexical scope. A local name is visible after its declaration until the end of its block. Names declared in a child block are not visible outside that block.
 
-Duplicate declarations and shadowing of visible names are errors. Parameters are local copies and can be reassigned unless declared `const`. Moving a pointer parameter leaves the caller’s pointer unchanged. Local variables cannot hide parameters, functions, structure names, or built-in functions. Separate functions may use the same parameter and local variable names.
+A nested block may shadow a local or parameter. Duplicate declarations in the same scope are errors. Parameters are local copies and can be reassigned unless declared `const`. Moving a pointer parameter leaves the caller’s pointer unchanged. Local variables cannot hide functions, structure names, or built-in functions. Separate functions may use the same parameter and local variable names.
 
 ```c
 int calculate() {
@@ -264,7 +272,7 @@ and built-ins share an ID-indexed runtime function table; names are retained for
 diagnostics, not runtime dispatch or host-function interception. These internal
 IDs do not make functions first-class values and are not stable across programs.
 
-Define a function before calling it from another function. A function may call itself; mutual recursion through later declarations is not supported. Recursion is subject to the host's call-depth limit.
+Declare or define functions before use. A prototype such as `int odd(int);` permits mutual recursion and must have a matching definition. `(void)` denotes no parameters. Recursion is subject to the host's call-depth limit.
 
 ```c
 int factorial(int n) {
@@ -317,7 +325,7 @@ int main() {
 
 Declare a structure before using its name as a type. A structure can contain primitives, arrays, and previously declared structures. Direct and indirect recursive structure definitions are not supported, including recursion through an array.
 
-Each field name must be unique within its structure. A designated initializer supplies every field exactly once, with matching types. Fields may appear in any order; unknown, duplicate, or missing fields are errors. Array and structure initializers allow an optional trailing comma.
+Each field name must be unique within its structure. Use positional initializers (`Point p = {1, 2};`) or named fields (`Point p = {.y = 2};`). Omitted fields are zero-initialized. Duplicate, unknown and excess fields are errors. `typedef struct { int x, y; } Point;` defines an alias; `typedef int ID;` aliases a primitive. Array and structure initializers allow an optional trailing comma.
 
 Read and assign fields with `value.field`. The root variable must be mutable. Structure values are still copied at function and assignment boundaries:
 
@@ -406,7 +414,7 @@ the size of the entire array. Inside `sum` above, `sizeof(values)` is the size
 of a pointer. `sizeof(int[2][3])` equals `6 * sizeof(int)`.
 
 The VM defines logical byte sizes independently of Python object sizes.
-`bool` and `char` take one byte each. `int` and pointers take eight bytes.
+`bool` and `char` take one byte each. `float` takes four bytes. `double`, `int` and pointers take eight bytes.
 A structure sums its field sizes without padding, with a minimum of one byte.
 These sizes do not affect the execution and allocation budgets.
 
@@ -465,7 +473,7 @@ a[i++] += total;        // a[0] is now 31 and i is 1
 int max = a[0] > a[1] ? a[0] : a[1];
 ```
 
-The conditional operator requires a `bool` condition. Both arms are checked,
+The conditional operator accepts a scalar condition. Both arms are checked,
 but only the selected arm runs. The comma operator evaluates the left side,
 discards its value and yields the right side. Use parentheses inside an
 argument or initializer, as in `f((i++, i), x)`. `sizeof` checks its operand
@@ -479,16 +487,16 @@ The following table lists operators from highest to lowest precedence:
 | --- | --- | --- |
 | Postfix | `f(...)`, `.field`, `->field`, `[index]`, `++`, `--` | Calls, fields, indexing and postfix updates |
 | Unary | `sizeof`, `!`, `+`, `-`, `~`, `&`, `*`, `++`, `--` | Size, negation, sign, complement, address, dereference and prefix updates |
-| Multiplicative | `*`, `/`, `%` | Two `int` values |
+| Multiplicative | `*`, `/`, `%` | Numeric operands (integer only for `%`) |
 | Additive | `+`, `-` | Integer arithmetic, pointer offsets and differences |
 | Shift | `<<`, `>>` | Integer and a shift count from 0 to 63 |
-| Ordering | `<`, `<=`, `>`, `>=` | Two `int` values |
+| Ordering | `<`, `<=`, `>`, `>=` | Numeric operands (integer only for `%`) |
 | Equality | `==`, `!=` | Matching comparable types |
 | Bitwise AND | `&` | Integers |
 | Bitwise XOR | `^` | Integers |
 | Bitwise OR | `\|` | Integers |
-| Logical AND | `&&` | Two `bool` values |
-| Logical OR | `||` | Two `bool` values |
+| Logical AND | `&&` | Two scalar operands |
+| Logical OR | `||` | Two scalar operands |
 | Conditional | `? :` | Boolean condition and two compatible expressions |
 | Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `&=`, `^=`, `\|=` | Writable destination and value |
 | Comma | `,` | Two expressions |
@@ -510,7 +518,7 @@ Division or remainder by zero is a runtime error. Both `-9223372036854775808 / -
 
 ### Equality
 
-Integers and characters compare numerically. Booleans compare with booleans. Pointers support equality with pointers of the same type or with `NULL`. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
+Numeric operands compare after promotion. Pointers support equality with pointers of the same type or with `NULL`. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
 
 ### Short-circuit conditions
 
@@ -540,7 +548,7 @@ int classify(int energy) {
 }
 ```
 
-Conditions must have type `bool`. The `else` branch is optional. Each branch has its own lexical scope. `if` is a statement, not a value-producing expression.
+Conditions accept scalar values. The `else` branch is optional. Each branch has its own lexical scope. `if` is a statement, not a value-producing expression.
 
 ### Repetition
 
@@ -554,7 +562,14 @@ int count_to(int limit) {
 }
 ```
 
-`while` checks its condition before each iteration. C-style `for (init; condition; update)` loops, `break`, `continue`, postfix/prefix `++` and `--`, and compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`) are supported. Conditions must be `bool`; omitted `for` conditions mean `true`. Infinite loops remain subject to execution limits.
+`do { ... } while (condition);` runs the body before testing the condition.
+`continue` jumps to that test. `switch` accepts integral values, constant `case`
+labels and one optional `default`. Execution falls through until `break` or the
+end of the switch. Wrap case-local declarations in braces. `continue` targets
+the enclosing loop. Enumerators have integer values, starting at zero unless
+specified, as in `typedef enum { IDLE, RUN = 4, STOP } State;`.
+
+`while` checks its condition before each iteration. C-style `for (init; condition; update)` loops, `break`, `continue`, postfix/prefix `++` and `--`, and compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`) are supported. Omitted `for` conditions mean `true`. Infinite loops remain subject to execution limits.
 
 ## Built-in functions
 
@@ -623,10 +638,10 @@ The following features are not supported:
 
 - Classes, methods, inheritance, interfaces, or operator overloading.
 - Variable-length arrays, raw addresses, `void *`, or function pointers.
-- Floating-point numbers, tuples, enums, or union types.
+- Tuples or union types.
 - User-defined generics, function overloading, function values, or anonymous functions.
 - Global mutable state, source-file imports, packages, macros, or dynamic loading.
 - Exceptions, threads, asynchronous syntax, or unrestricted system access.
-- Bitwise operators and casts.
+- Raw address casts.
 
 Keep reusable behavior in functions, represent related data with structures, and use mutable locals deliberately.

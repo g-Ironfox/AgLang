@@ -110,11 +110,24 @@ assert rows == AgType.pointer(AgType.array(AgType.int(const=True), 4))
 
 `const` 结构体的字段和内嵌数组只读，指针字段指向的数据仍按该字段的声明决定是否可写。Python 注册 `const int *` 使用 `AgType.parse("const int *")`。回调收到的只读 `AgRef` 不能写入，但宿主保留的可写引用仍能更新数据。
 
+## C 风格声明与控制流
+
+支持 `int x, y = 2, *p = &x;`，未初始化的局部变量和省略的结构体字段自动清零。内层作用域允许遮蔽外层局部变量。可用 `typedef` 定义别名，用函数原型声明后续定义的函数。
+
+```c
+typedef struct { float x, y; } Point;
+typedef enum { IDLE, MOVE = 0x10 } Action;
+int score(Point p);
+int score(Point p) { return (int)(p.x * 1.5f + p.y); }
+```
+
+支持 `switch`、`case`、`default` 和 `do ... while`。分支默认贯穿，声明局部变量的分支需用花括号包裹。`float` 和 `double` 分别为 32 位、64 位，拒绝非有限值。
+
 ## 表达式
 
 赋值表达式返回写入后的值，支持 `a = b = 0`。前置 `++i` 返回新值，后置 `i++` 返回旧值。`*p++` 读取当前元素后移动指针，`(*p)++` 则修改指针指向的元素。
 
-AgLang 从左到右求值。`a[i++] += n` 只计算一次下标。`flag ? x : y` 要求 `flag` 为 `bool`，只执行选中的分支。逗号表达式可以用于 `for` 的更新部分，例如 `i++, j--`。位运算和移位支持对应的复合赋值，移位次数限定在 0 到 63。
+AgLang 从左到右求值。`a[i++] += n` 只计算一次下标。`flag ? x : y` 接受数值和指针作为条件，只执行选中的分支。逗号表达式可以用于 `for` 的更新部分，例如 `i++, j--`。位运算和移位支持对应的复合赋值，移位次数限定在 0 到 63。
 
 ## 定长数组和指针
 

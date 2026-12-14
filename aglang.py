@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import builtins
+import math
+import struct
+from copy import deepcopy
 import json
 import re
 import sys
@@ -35,6 +38,23 @@ class Token:
     value: str | bytes
     line: int
     col: int
+
+
+INTEGRAL = {"bool", "char", "int"}
+REAL = {"float", "double"}
+NUMERIC = INTEGRAL | REAL
+KEYWORDS = {"typedef", "enum", "switch", "case", "default", "do"}
+NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fF]?|[0-9]+[eE][+-]?[0-9]+[fF]?|[0-9]+")
+
+
+def real_value(value, kind):
+    try:
+        result = float(value)
+        if kind == "float": result = struct.unpack("f", struct.pack("f", result))[0]
+    except OverflowError:
+        raise AgError("floating-point overflow") from None
+    if not math.isfinite(result): raise AgError("non-finite floating-point value")
+    return result
 
 
 INTEGER_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "^", "|"}
@@ -125,15 +145,15 @@ def lex(source: str) -> list[Token]:
             j = i
             while i < len(source) and source[i].isascii() and (source[i].isalnum() or source[i] == "_"): i += 1; col += 1
             word = source[j:i]
-            tokens.append(Token(word if word in {
+            tokens.append(Token(word if word in KEYWORDS or word in {
                 "struct", "const", "if", "else",
                 "while", "for", "break", "continue", "return", "true", "false", "NULL", "alloc", "free", "sizeof",
             } else "id", word, ln, cl)); continue
-        if c in "0123456789":
-            # 处理整数
-            j = i
-            while i < len(source) and source[i] in "0123456789": i += 1; col += 1
-            tokens.append(Token("int", source[j:i], ln, cl)); continue
+        if number := NUMBER.match(source, i):
+            text = number[0]
+            kind = "int" if text.isdigit() or text.lower().startswith("0x") else "real"
+            tokens.append(Token(kind, text, ln, cl))
+            i = number.end(); col += len(text); continue
         if source[i:i+3] in ("<<=", ">>="):
             op = source[i:i+3]
             tokens.append(Token(op, op, ln, cl)); i += 3; col += 3; continue
@@ -156,7 +176,8 @@ class Expr:
     children: list[Expr] | None = None
     line: int = 1
     function_id: int | None = None
-    byte_target: bool = False
+    numeric_target: str | None = None
+    precision: str | None = None
 
 
 @dataclass
@@ -177,6 +198,14 @@ class AgType:
     @classmethod
     def int(cls, *, const=False) -> AgType:
         return cls("int", const=const)
+
+    @classmethod
+    def float(cls, *, const=False) -> AgType:
+        return cls("float", const=const)
+
+    @classmethod
+    def double(cls, *, const=False) -> AgType:
+        return cls("double", const=const)
 
     @classmethod
     def char(cls, *, const=False) -> AgType:
@@ -288,12 +317,18 @@ def writable(ty, structs):
 
 class Parser:
     def __init__(self, source: str, modules=None, libraries=None):
-        self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "char", "void"}
+        self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "char", "float", "double", "void"}
         self.modules = modules or {}; self.included_modules = set()
         self.libraries = libraries or {}
         self.included_libraries = set()
         self.library_stack = []
         self.source_size = len(source)
+        self.aliases = {}
+        self.enums = {}
+        self.prototypes = {}
+        self.tags = set()
+        self.enum_tags = set()
+        self.anon = 0
     @property
     def t(self): return self.ts[self.i]
     def take(self, kind=None):
@@ -306,16 +341,16 @@ class Parser:
         return None
     def name(self):
         t = self.take("id")
-        if t.value in {"int", "bool", "char", "void", "Array", "Pointer", "Null", "strlen", "strcmp"}:
+        if t.value in {"int", "bool", "char", "float", "double", "void", "Array", "Pointer", "Null", "strlen", "strcmp"}:
             raise AgError(f"{t.line}:{t.col}: reserved name {t.value}")
         return t.value
     def is_type_start(self):
-        return self.t.kind == "const" or (self.t.kind == "id" and self.t.value in self.known_types)
+        return self.t.kind in ("const", "struct", "enum") or (self.t.kind == "id" and self.t.value in self.known_types)
     def qualifier(self):
         found = False
         while self.accept("const"): found = True
         return found
-    def declarator(self, *, abstract=False, parameter=False):
+    def declarator(self, base=None, *, abstract=False, parameter=False):
         # Collect operators from the identifier out, then apply inside out.
         def operators():
             stars = []
@@ -325,7 +360,7 @@ class Parser:
                 name, ops = operators()
                 self.take(")")
             else:
-                name, ops = None if abstract else self.name(), []
+                name, ops = None if abstract or (parameter and self.t.kind != "id") else self.name(), []
             while self.accept("["):
                 fixed = parameter and not ops and self.qualifier()
                 length = None if self.t.kind == "]" else self.expr()
@@ -334,16 +369,20 @@ class Parser:
             ops.extend(reversed(stars))
             return name, ops
 
-        ty = self.base_type()
+        ty = base or self.base_type()
         name, ops = operators()
         for kind, length, const in reversed(ops): ty = AgType(kind, ty, length, const)
         return ty, name
 
     def base_type(self):
         const = self.qualifier()
+        tag = self.take().kind if self.t.kind in ("struct", "enum") else None
         token = self.take("id"); n = token.value
+        if tag == "struct" and n not in self.tags: raise AgError(f"unknown struct {n}")
+        if tag == "enum" and n not in self.enum_tags: raise AgError(f"unknown enum {n}")
         if n not in self.known_types: raise AgError(f"{token.line}:{token.col}: type {n} must be declared before use")
-        return AgType(n, const=self.qualifier() or const)
+        ty = deepcopy(self.aliases[n]) if n in self.aliases else AgType(n)
+        return ty.qualified() if self.qualifier() or const else ty
 
     def typ(self):
         ty = self.base_type()
@@ -356,7 +395,10 @@ class Parser:
             "strlen": Function(0, "strlen", AgType("int"), ((text, "s"),), builtin=True),
             "strcmp": Function(1, "strcmp", AgType("int"), ((text, "a"), (text, "b")), builtin=True),
         }
+        self.structs = structs
         self.declarations(structs, funcs)
+        for name in self.prototypes:
+            if name not in funcs: raise AgError(f"function {name} declared but not defined")
         if "main" in funcs and (funcs["main"].returns != AgType("int") or funcs["main"].params):
             raise AgError("program must define int main()")
         return structs, funcs
@@ -407,7 +449,7 @@ class Parser:
                             element = element.element
                         if not isinstance(element, AgType) or element.name not in self.known_types - {"void"}:
                             raise AgError(f"host structure {name} field {field} uses an undeclared type")
-                    structs[name] = dict(fields); self.known_types.add(name)
+                    structs[name] = dict(fields); self.known_types.add(name); self.tags.add(name)
                 for name, function in self.modules[module].functions.items():
                     self.export_name(name)
                     if name in funcs or name in structs: raise AgError(f"duplicate declaration {name}")
@@ -415,54 +457,115 @@ class Parser:
                     funcs[name] = Function(len(funcs), name, function.returns, params,
                                            implementation=function.implementation)
                 continue
-            if self.accept("struct"):
-                n = self.name(); self.take("{"); fields = {}
-                if n in structs or n in funcs: raise AgError(f"duplicate declaration {n}")
-                self.known_types.add(n)
-                while self.t.kind != "}":
-                    ty, fn = self.declarator(); self.take(";")
-                    element = ty
-                    while element.name == "Array": element = element.element
-                    if element.name == n: raise AgError(f"recursive value field {n}.{fn} requires a pointer")
-                    if fn in fields: raise AgError(f"duplicate field {fn}")
-                    fields[fn] = ty
-                self.take("}")
-                structs[n] = fields
-                self.accept(";")
-            else:
-                rt = self.typ(); n = self.name()
-                if self.library_stack and n == "main": raise AgError("library cannot define main")
-                self.take("("); params = []
-                if self.t.kind != ")":
-                    while True:
-                        params.append(self.declarator(parameter=True))
-                        if not self.accept(","): break
-                self.take(")"); body = self.block()
-                body.value = (set(funcs) | {n}, set(structs))
-                if n in funcs or n in structs: raise AgError(f"duplicate declaration {n}")
-                library = self.library_stack[-1] if self.library_stack else None
-                funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body, library=library)
+            if self.accept("typedef"):
+                self.typedef(); continue
+            if self.tag_definition():
+                self.define_tag(); self.accept(";"); continue
+            rt = self.typ(); n = self.name()
+            if self.library_stack and n == "main": raise AgError("library cannot define main")
+            self.take("("); params = []
+            if self.t.value == "void" and self.ts[self.i+1].kind == ")": self.take()
+            elif self.t.kind != ")":
+                while True:
+                    params.append(self.declarator(parameter=True))
+                    if not self.accept(","): break
+            self.take(")")
+            if n in funcs or n in self.known_types or n in self.enums: raise AgError(f"duplicate declaration {n}")
+            if self.t.kind == ";" or n in self.prototypes:
+                checker = Checker(structs, funcs)
+                signature = (rt, tuple(checker.parameter_type(t, []).qualified(False) for t, _ in params))
+                if self.prototypes.setdefault(n, signature) != signature:
+                    raise AgError(f"conflicting declaration for {n}")
+                if self.accept(";"): continue
+            if any(name is None for _, name in params): raise AgError("definition requires named parameters")
+            body = self.block()
+            body.value = (set(funcs) | set(self.prototypes) | {n}, set(structs))
+            library = self.library_stack[-1] if self.library_stack else None
+            funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body, library=library)
+
+    def tag_definition(self):
+        return self.t.kind in ("struct", "enum") and (self.ts[self.i+1].kind == "{" or
+            (self.ts[self.i+1].kind == "id" and self.ts[self.i+2].kind in ("{", ";")))
+
+    def define_tag(self):
+        kind = self.take().kind
+        if self.t.kind == "{":
+            self.anon += 1
+            name = f"@anonymous{self.anon}"
+        else: name = self.name()
+        if name in self.structs or name in self.enum_tags or (name in self.known_types and name not in self.tags):
+            raise AgError(f"duplicate declaration {name}")
+        self.known_types.add(name)
+        if kind == "enum":
+            self.enum_tags.add(name); self.aliases[name] = AgType.int()
+            self.take("{"); value = -1
+            while True:
+                key = self.name()
+                if key in self.enums or key in self.known_types: raise AgError(f"duplicate enumerator {key}")
+                if self.accept("="): value = Checker(self.structs, {}).constant(self.expr(self.ASSIGN), [])
+                else: value = Interpreter.checked(value + 1)
+                self.enums[key] = value
+                if not self.accept(",") or self.t.kind == "}": break
+            self.take("}")
+            return AgType.int()
+        self.tags.add(name)
+        if self.t.kind == ";": return AgType(name)
+        self.take("{"); fields = {}
+        while self.t.kind != "}":
+            base = self.base_type()
+            while True:
+                ty, field = self.declarator(base)
+                element = ty
+                while element.name == "Array": element = element.element
+                if element.name in self.tags and element.name not in self.structs:
+                    raise AgError(f"recursive value field {name}.{field} requires a pointer")
+                if field in fields: raise AgError(f"duplicate field {field}")
+                fields[field] = ty
+                if not self.accept(","): break
+            self.take(";")
+        self.take("}"); self.structs[name] = fields
+        return AgType(name)
+
+    def typedef(self):
+        if self.tag_definition(): base = self.define_tag()
+        else:
+            if self.t.kind == "struct" and self.ts[self.i+1].kind == "id":
+                name = self.ts[self.i+1].value
+                self.tags.add(name); self.known_types.add(name)
+            base = self.base_type()
+        while True:
+            ty, name = self.declarator(base)
+            if name in self.known_types and self.aliases.get(name, AgType(name)) != ty:
+                raise AgError(f"conflicting typedef {name}")
+            self.aliases[name] = ty; self.known_types.add(name)
+            if not self.accept(","): break
+        self.take(";")
+
     @staticmethod
     def export_name(name):
-        if not name.isascii() or not name.isidentifier() or name in {
+        if not name.isascii() or not name.isidentifier() or name in KEYWORDS or name in {
             "struct", "const", "if", "else", "while", "for",
-            "break", "continue", "return", "true", "false", "int", "bool", "char", "void",
+            "break", "continue", "return", "true", "false", "int", "bool", "char", "float", "double", "void",
             "Array", "Pointer", "Null", "NULL", "alloc", "free", "sizeof", "strlen", "strcmp", "main"
         }: raise AgError(f"invalid host export name {name}")
     def block(self):
         start = self.take("{"); out = []
+        outer = self.known_types, self.aliases, self.enums, self.tags, self.enum_tags
+        self.known_types, self.aliases, self.enums, self.tags, self.enum_tags = (x.copy() for x in outer)
         while self.t.kind != "}": out.append(self.statement())
+        self.known_types, self.aliases, self.enums, self.tags, self.enum_tags = outer
         self.take("}"); return Stmt("block", children=out, line=start.line)
-    def declaration(self):
+    def declaration(self, base=None):
         t = self.t
-        typ, name = self.declarator()
-        if self.accept("="):
-            initializer = self.initializer() if self.t.kind == "{" else self.expr(self.ASSIGN)
-        elif typ.name == "Array" and typ.length is not None:
-            initializer = Expr("list", children=[], line=t.line)
-        else:
-            raise AgError(f"{self.t.line}:{self.t.col}: declarations require an initializer")
-        return Stmt("decl", (name, typ), [initializer], t.line)
+        base = base or self.base_type(); declarations = []
+        while True:
+            typ, name = self.declarator(base)
+            if self.accept("="):
+                initializer = self.initializer() if self.t.kind == "{" else self.expr(self.ASSIGN)
+            else: initializer = Expr("zero", line=t.line)
+            declarations.append(Stmt("decl", (name, typ), [initializer], t.line))
+            if not self.accept(","): break
+        return declarations[0] if len(declarations) == 1 else Stmt("decls", children=declarations, line=t.line)
     def expression_statement(self):
         if self.t.kind == ";": return Stmt("empty", line=self.t.line)
         e = self.expr()
@@ -471,6 +574,27 @@ class Parser:
     def statement(self):
         t = self.t
         if self.t.kind == "{": return self.block()
+        if self.accept("typedef"):
+            self.typedef(); return Stmt("empty", line=t.line)
+        if self.tag_definition():
+            base = self.define_tag()
+            if self.accept(";"): return Stmt("empty", line=t.line)
+            result = self.declaration(base); self.take(";"); return result
+        if self.accept("do"):
+            body = self.statement(); self.take("while"); self.take("(")
+            cond = self.expr(); self.take(")"); self.take(";")
+            return Stmt("do", children=[cond, body], line=t.line)
+        if self.accept("switch"):
+            self.take("("); key = self.expr(); self.take(")"); self.take("{")
+            groups = []
+            while self.t.kind != "}":
+                if self.accept("case"): label = self.expr()
+                else: self.take("default"); label = None
+                self.take(":"); statements = []
+                while self.t.kind not in ("case", "default", "}"): statements.append(self.statement())
+                groups.append((label, statements))
+            self.take("}")
+            return Stmt("switch", groups, [key], t.line)
         if self.is_type_start():
             result = self.declaration(); self.take(";"); return result
         if self.accept("if"):
@@ -546,7 +670,7 @@ class Parser:
         elif t.kind in ("&", "*"):
             e = Expr("address" if t.kind == "&" else "deref", children=[self.expr(self.PREFIX)], line=t.line)
         elif t.kind == "sizeof":
-            if self.t.kind == "(" and (self.ts[self.i + 1].kind == "const" or
+            if self.t.kind == "(" and (self.ts[self.i + 1].kind in ("const", "enum", "struct") or
                     (self.ts[self.i + 1].kind == "id" and self.ts[self.i + 1].value in self.known_types)):
                 self.take("(")
                 ty, _ = self.declarator(abstract=True)
@@ -563,9 +687,15 @@ class Parser:
         elif t.kind == "(":
             if self.is_type_start():
                 ty, _ = self.declarator(abstract=True); self.take(")")
-                e = Expr("compound_literal", ty, [self.initializer()], t.line)
+                if self.t.kind == "{": e = Expr("compound_literal", ty, [self.initializer()], t.line)
+                else: e = Expr("cast", ty, [self.expr(self.PREFIX)], t.line)
             else:
                 e = self.expr(); self.take(")")
+        elif t.kind == "real":
+            kind = "float" if t.value[-1] in "fF" else "double"
+            e = Expr("literal", real_value(t.value.rstrip("fF"), kind), line=t.line, precision=kind)
+        elif t.kind == "int" and t.value.lower().startswith("0x"):
+            e = Expr("literal", Interpreter.checked(int(t.value, 16)), line=t.line)
         elif t.kind == "int":
             digits = t.value.lstrip("0") or "0"
             if len(digits)>19 or len(digits)==19 and digits>"9223372036854775807": raise AgError(f"{t.line}:{t.col}: integer literal out of range")
@@ -577,7 +707,8 @@ class Parser:
             e = Expr("string", b"".join(parts) + b"\0", line=t.line)
         elif t.kind in ("true", "false"): e = Expr("literal", t.kind == "true", line=t.line)
         elif t.kind == "id":
-            e = Expr("name", t.value, line=t.line)
+            e = (Expr("literal", self.enums[t.value], line=t.line) if t.value in self.enums
+                 else Expr("name", t.value, line=t.line))
         else: raise AgError(f"{t.line}:{t.col}: expected expression")
         while True:
             if self.accept("("):
@@ -706,6 +837,7 @@ class Interpreter:
     def leave_scope(env):
         for cell in env.pop().values(): cell.release()
     def zero_value(self, ty):
+        if ty.name in REAL: return 0.0
         if ty.name == "int": return 0
         if ty.name == "bool": return False
         if ty.name == "char": return 0
@@ -782,7 +914,9 @@ class Interpreter:
         return None
     def eval(self,e,env):
         try:
-            return self.eval_inner(e,env)
+            value = self.eval_inner(e,env)
+            if e.op == "binary" and e.precision in REAL: return real_value(value, e.precision)
+            return value
         except AgError as exc:
             if str(exc).startswith("line "): raise
             raise AgError(f"line {e.line}: {exc}") from None
@@ -794,7 +928,9 @@ class Interpreter:
             data, length = e.value
             self.allocate(length)
             return list(data[:length]) + [0] * max(0, length - len(data))
-        if e.op == "narrow": return self.eval(e.children[0], env) & 255
+        if e.op == "zero": return self.zero_value(e.value)
+        if e.op in ("convert", "cast"):
+            return self.convert_value(self.eval(e.children[0], env), e.value.name)
         if e.op == "name":
             for scope in reversed(env):
                 if e.value in scope: return scope[e.value].value
@@ -848,7 +984,9 @@ class Interpreter:
             self.allocate(len(e.children))
             vals={k:self.eval(v,env) for k,v in e.children}
             fields=self.structs[e.value]
-            if set(vals)!=set(fields): raise AgError(f"{e.value} literal must provide fields {', '.join(fields)}")
+            self.allocate(len(fields) - len(vals))
+            for key, ty in fields.items():
+                if key not in vals: vals[key] = self.zero_value(ty)
             return (e.value, vals)
         if e.op == "field":
             obj=self.eval(e.children[0],env)
@@ -876,7 +1014,7 @@ class Interpreter:
             if e.value == "!":
                 if not isinstance(v,bool): raise AgError("! expects bool")
                 return not v
-            if not isinstance(v,int) or isinstance(v,bool): raise AgError("unary - expects int")
+            if type(v) is float: return -v if e.value == "-" else v
             return self.integer_unary(e.value, v)
         if e.op == "binary":
             a=self.eval(e.children[0],env); op=e.value
@@ -899,10 +1037,18 @@ class Interpreter:
             if isinstance(a, Location) and type(b) is int:
                 return a.offset(b if op == "+" else -b, arithmetic=True)
             if a is None or b is None: raise AgError("null pointer arithmetic")
-            if not isinstance(a,int) or isinstance(a,bool) or not isinstance(b,int) or isinstance(b,bool): raise AgError(f"{op} expects int operands")
             if op in INTEGER_OPS: return self.arithmetic(op, a, b)
             return {"<":lambda:a<b,"<=":lambda:a<=b,">":lambda:a>b,">=":lambda:a>=b}[op]()
         raise AgError(f"unsupported expression {e.op}")
+    @staticmethod
+    def convert_value(value, kind):
+        if kind == "void": return None
+        if kind == "bool": return bool(value)
+        if kind in REAL: return real_value(value, kind)
+        if kind == "int": return Interpreter.checked(int(value))
+        if kind == "char": return int(value) & 255
+        return value
+
     @staticmethod
     def integer_unary(op, value):
         if op == "+": return value
@@ -911,6 +1057,12 @@ class Interpreter:
 
     @staticmethod
     def arithmetic(op, a, b):
+        if type(a) is float or type(b) is float:
+            if op == "+": return a + b
+            if op == "-": return a - b
+            if op == "*": return a * b
+            if b == 0: raise AgError("division by zero")
+            return a / b
         if op == "&": return a & b
         if op == "^": return a ^ b
         if op == "|": return a | b
@@ -1009,8 +1161,12 @@ class Interpreter:
             if isinstance(old, Location):
                 value = old.offset(rhs if op == "+" else -rhs, arithmetic=True)
             else:
+                if e.precision in REAL:
+                    old = real_value(old, e.precision)
+                    rhs = real_value(rhs, e.precision)
                 value = self.arithmetic(op, old, rhs)
-                if e.byte_target: value &= 255
+                if e.precision in REAL: value = real_value(value, e.precision)
+                value = self.convert_value(value, e.numeric_target)
         self.store(location, value)
         return old if e.op == "postfix" else value
 
@@ -1025,10 +1181,27 @@ class Interpreter:
             try:
                 for x in s.children: self.exec(x,env)
             finally: self.leave_scope(env)
+        elif s.op == "decls":
+            for decl in s.children: self.exec(decl, env)
+        elif s.op == "do":
+            while True:
+                try: self.exec_scope(s.children[1], env)
+                except Continue: pass
+                except Break: break
+                if not self.eval(s.children[0], env): break
+        elif s.op == "switch":
+            key = self.eval(s.children[0], env)
+            labels, body = s.value
+            start = labels.get(key, labels.get(None, len(body)))
+            env.append({})
+            try:
+                for i in range(start, len(body)): self.exec(body[i], env)
+            except Break: pass
+            finally: self.leave_scope(env)
         elif s.op=="decl":
             name,ty=s.value; v=self.eval(s.children[0],env)
             self.check_value(ty,v)
-            if any(name in scope for scope in env): raise AgError(f"duplicate or shadowed name {name}")
+            if name in env[-1]: raise AgError(f"duplicate name {name}")
             env[-1][name]=Cell(v)
         elif s.op == "empty": return
         elif s.op=="expr": self.eval(s.children[0],env)
@@ -1056,6 +1229,7 @@ class Interpreter:
         elif s.op=="continue": raise Continue()
     def check_value(self,ty,v):
         valid = {"int":lambda:isinstance(v,int) and not isinstance(v,bool),"bool":lambda:isinstance(v,bool),"char":lambda:type(v) is int and 0 <= v <= 255}
+        if ty.name in REAL and type(v) is not float: raise AgError(f"expected {ty}")
         if ty.name in valid and not valid[ty.name](): raise AgError(f"expected {ty}")
         if ty.name == "int": self.checked(v)
         if ty.name == "void" and v is not None: raise AgError("expected void")
@@ -1103,6 +1277,7 @@ class Interpreter:
             if len(value) != ty.length: raise AgError(f"{path}: expected {ty}")
             self.allocate(len(value))
             return [self.language_value(ty.element, item, f"{path}[{i}]") for i, item in enumerate(value)]
+        if ty.name in REAL and type(value) in (int, float): return real_value(value, ty.name)
         expected = {"int": int, "bool": bool, "char": int, "void": type(None)}
         if type(value) is expected.get(ty.name):
             if ty.name == "char" and not 0 <= value <= 255:
@@ -1128,9 +1303,14 @@ class Checker:
     """Static validation pass; execution is only started after this succeeds."""
     def __init__(self, structs, funcs):
         self.library = None
-        self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.sizes = {}
+        self.visible_funcs, self.visible_structs = set(), set()
+        self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.switch_depth = 0; self.sizes = {}
     def constant(self, e, env):
         self.line = e.line
+        if e.op == "cast" and e.value.name in INTEGRAL:
+            child = e.children[0]
+            value = child.value if child.op == "literal" else self.constant(child, env)
+            return int(Interpreter.convert_value(value, e.value.name))
         if e.op == "sizeof": self.expr(e, env)
         if e.op == "literal" and type(e.value) is int: return e.value
         if e.op == "unary" and e.value in ("+", "-", "~"):
@@ -1146,6 +1326,13 @@ class Checker:
             ty = replace(ty, element=element, length=length)
             if incomplete and ty.name == "Array" and length is None: return ty
         self.type_exists(ty)
+        return ty
+
+    def parameter_type(self, ty, env):
+        fixed = ty.name == "Array" and ty.const
+        if fixed: ty = replace(ty, const=False)
+        ty = self.resolve(ty, env, incomplete=True)
+        if ty.name == "Array": return AgType.pointer(ty.element, const=fixed)
         return ty
 
     def check(self):
@@ -1168,15 +1355,11 @@ class Checker:
             self.line = body.line
             self.visible_funcs, self.visible_structs = body.value
             self.type_exists(rt, allow_void=True)
+            if rt.name == "Array": raise AgError("functions cannot return arrays")
             env = [{}]
             resolved = []
             for ty, pn in params:
-                # A qualifier inside the outer parameter brackets applies to
-                # the adjusted pointer, independently of its element type.
-                fixed = ty.name == "Array" and ty.const
-                if fixed: ty = replace(ty, const=False)
-                ty = self.resolve(ty, env, incomplete=True)
-                if ty.name == "Array": ty = AgType("Pointer", ty.element, const=fixed)
+                ty = self.parameter_type(ty, env)
                 resolved.append((ty, pn))
                 env[0][pn] = ty
             self.funcs[name] = replace(function, params=tuple(resolved))
@@ -1184,7 +1367,15 @@ class Checker:
             for ty,pn in resolved:
                 if pn in self.funcs or pn in self.structs:
                     raise AgError(f"parameter {pn} hides a global name")
-            self.stmt(body,env,rt)
+        # All parameter types must be resolved before a prototype can be called.
+        for function in self.funcs.values():
+            body = function.body
+            if body is None: continue
+            name, rt = function.name, function.returns
+            self.library = function.library
+            self.visible_funcs, self.visible_structs = body.value
+            env = [{pn: ty for ty, pn in function.params}]
+            for statement in body.children: self.stmt(statement, env, rt)
             if rt.name != "void" and not self.returns(body): raise AgError(f"function {name} may not return {rt}")
     def type_exists(self, ty, allow_void=False):
         if not isinstance(ty, AgType): raise AgError("expected an AgType declaration")
@@ -1195,7 +1386,7 @@ class Checker:
                 raise AgError("expected a positive fixed array length")
         elif ty.length is not None: raise AgError("only arrays have a length")
         if ty.name == "void" and allow_void and ty.element is None: return
-        if ty.name not in ("int","bool","char", "Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
+        if ty.name not in ("int","bool","char","float","double", "Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
         if ty.name in ("Array", "Pointer"):
             if ty.element is None: raise AgError(f"invalid compound type {ty}")
             self.type_exists(ty.element)
@@ -1211,11 +1402,24 @@ class Checker:
             elif value_type.name in self.structs and value_type.name not in seen:
                 seen.add(value_type.name)
                 for field in self.structs[value_type.name].values(): visit(field)
-            elif value_type.name not in self.structs and value_type.name not in ("int", "bool", "char", "void"):
+            elif value_type.name not in self.structs and value_type.name not in ("int", "bool", "char", "float", "double", "void"):
                 raise AgError(f"type {value_type} cannot cross the Python boundary")
 
         visit(ty)
     def returns(self,s):
+        if s.op == "switch":
+            labels, body = s.value
+            if None not in labels: return False
+            guaranteed = False
+            entries = set(labels.values())
+            if len(body) in entries: return False
+            for index in reversed(range(len(body))):
+                stmt = body[index]
+                if self.returns(stmt): guaranteed = True
+                elif stmt.op in ("break", "continue", "if", "block"): guaranteed = False
+                if index in entries and not guaranteed: return False
+            return True
+        if s.op == "do": return self.returns(s.children[1])
         return (s.op=="return" or
                 s.op=="block" and any(self.returns(x) for x in s.children) or
                 s.op=="if" and s.children[2] is not None and self.returns(s.children[1]) and self.returns(s.children[2]))
@@ -1229,11 +1433,26 @@ class Checker:
             env.append({})
             for x in s.children: self.stmt(x,env,rt)
             env.pop()
+        elif s.op == "decls":
+            for decl in s.children: self.stmt(decl, env, rt)
+        elif s.op == "switch":
+            self.integer_expr(s.children[0], env)
+            labels, body = {}, []
+            env.append({}); self.switch_depth += 1
+            for label, statements in s.value:
+                key = self.constant(label, env) if label is not None else None
+                if key in labels: raise AgError("duplicate case or default")
+                labels[key] = len(body)
+                for stmt in statements:
+                    if stmt.op in ("decl", "decls"): raise AgError("wrap switch declarations in a block")
+                    self.stmt(stmt, env, rt); body.append(stmt)
+            self.switch_depth -= 1; env.pop()
+            s.value = labels, body
         elif s.op=="decl":
             n, t = s.value
             t = self.initialize(t, s.children[0], env)
             s.value = (n, t)
-            if any(n in scope for scope in env) or n in self.funcs or n in self.structs: raise AgError(f"line {s.line}: duplicate or shadowed name {n}")
+            if n in env[-1] or n in self.funcs or n in self.structs: raise AgError(f"line {s.line}: duplicate or shadowed name {n}")
             env[-1][n] = t
         elif s.op == "empty": return
         elif s.op=="expr": self.expr(s.children[0],env)
@@ -1245,11 +1464,11 @@ class Checker:
                 self.check_return_address(result)
             self.same(rt,actual,s.line)
         elif s.op=="if":
-            self.same(AgType("bool"), self.expr(s.children[0], env), s.line)
+            self.condition(s.children[0], env)
             self.scoped_stmt(s.children[1], env, rt)
             if s.children[2] is not None: self.scoped_stmt(s.children[2], env, rt)
-        elif s.op=="while":
-            self.same(AgType("bool"), self.expr(s.children[0], env), s.line)
+        elif s.op in ("while", "do"):
+            self.condition(s.children[0], env)
             self.loop_depth += 1
             self.scoped_stmt(s.children[1], env, rt)
             self.loop_depth -= 1
@@ -1257,13 +1476,14 @@ class Checker:
             env.append({})
             init, cond, post, body = s.children
             if init is not None: self.stmt(init, env, rt)
-            if cond is not None: self.same(AgType("bool"), self.expr(cond, env), s.line)
+            if cond is not None: self.condition(cond, env)
             self.loop_depth += 1
             self.scoped_stmt(body, env, rt)
             self.loop_depth -= 1
             if post is not None: self.stmt(post, env, rt)
             env.pop()
         elif s.op in ("break", "continue"):
+            if s.op == "break" and self.switch_depth: return
             if self.loop_depth == 0: raise AgError(f"line {s.line}: {s.op} outside loop")
     def check_return_address(self, e):
         if e.op == "conditional":
@@ -1287,6 +1507,9 @@ class Checker:
         if a!=b: raise AgError(f"line {line}: expected {a}, got {b}")
     def initialize(self, ty, item, env):
         ty = self.resolve(ty, env, incomplete=True)
+        if item.op == "zero":
+            self.type_exists(ty); item.value = ty
+            return ty
         actual = self.expr_expected(item, ty, env)
         if ty.name == "Array" and ty.length is None:
             self.type_exists(actual)
@@ -1350,19 +1573,44 @@ class Checker:
         e.op, e.value, e.children = "array_init", ty, writes
         return ty
 
+    @staticmethod
+    def coerce(e, actual, target):
+        if actual.name == target.name: return target
+        if not ((actual.name in NUMERIC and target.name in NUMERIC) or
+                (target.name == "bool" and actual.name in ("Pointer", "Null"))):
+            raise AgError(f"line {e.line}: cannot convert {actual} to {target}")
+        child = replace(e)
+        e.op, e.children, e.value, e.precision = "convert", [child], target, None
+        return target
+
+    def condition(self, e, env):
+        return self.coerce(e, self.converted(e, env), AgType.bool())
+
+    def integer_expr(self, e, env):
+        actual = self.expr(e, env)
+        if actual.name not in INTEGRAL: raise AgError("expected integer expression")
+        return self.coerce(e, actual, AgType.int())
+
+    def common_numeric(self, left, right, a, b):
+        kinds = {a.name, b.name}
+        ty = AgType("double" if "double" in kinds else "float" if "float" in kinds else "int")
+        self.coerce(left, a, ty); self.coerce(right, b, ty)
+        return ty
+
     def expr_expected(self, e, expected, env):
-        if e.op == "list" and not e.children and expected.name in self.structs:
-            e.op = "struct_init"
+        if e.op == "list" and expected.name in self.structs:
+            keys = list(self.structs[expected.name])
+            if len(e.children) > len(keys): raise AgError("too many structure initializers")
+            if (len(e.children) == 1 and e.children[0].op == "literal" and
+                    type(e.children[0].value) is int and e.children[0].value == 0):
+                e.children = []
+            e.op, e.children = "struct_init", list(zip(keys, e.children))
         if e.op == "struct_init":
-            if expected.name not in self.structs:
-                raise AgError(f"line {e.line}: designated initializer requires a structure type")
+            if expected.name not in self.structs: raise AgError("initializer requires a structure type")
             e.value = expected.name
         if expected.name == "Array": return self.array_initializer(e, expected, env)
-        actual = self.converted(e, env) if expected.name == "Pointer" else self.expr(e, env)
-        if expected.name == "char" and actual.name == "int":
-            child = replace(e)
-            e.op, e.children, e.value = "narrow", [child], None
-            return expected
+        actual = self.converted(e, env) if expected.name in ("Pointer", "bool") else self.expr(e, env)
+        if expected.name in NUMERIC: return self.coerce(e, actual, expected)
         return actual
 
     def converted(self, e, env):
@@ -1382,7 +1630,8 @@ class Checker:
                 self.sizes[ty.name] = sum(self.sizeof(t) for t in self.structs[ty.name].values()) or 1
             size = self.sizes[ty.name]
         elif ty.name in ("bool", "char"): size = 1
-        elif ty.name in ("Pointer", "int", "Null"): size = 8
+        elif ty.name == "float": size = 4
+        elif ty.name in ("Pointer", "int", "Null", "double"): size = 8
         else: raise AgError("sizeof requires a value type")
         if size >= 2**63: raise AgError("sizeof overflow")
         return size
@@ -1402,12 +1651,12 @@ class Checker:
         if e.op == "index":
             base_type = self.expr(e.children[0], env)
             if base_type.name == "Pointer":
-                self.same(AgType("int"), self.expr(e.children[1], env), line)
+                self.integer_expr(e.children[1], env)
                 e.op = "pointer_index"
                 return base_type.element
             base = self.lvalue(e.children[0], env, line, address=address)
             e.value = base.length
-            self.same(AgType("int"), self.expr(e.children[1], env), line)
+            self.integer_expr(e.children[1], env)
             if base.name != "Array": raise AgError(f"line {line}: indexing requires an array")
             return base.element
         if e.op in ("deref", "pointer_index"): return self.expr(e, env)
@@ -1415,7 +1664,19 @@ class Checker:
     def expr(self,e,env):
         self.line = e.line
         if e.op == "string": return AgType("Array", AgType("char"), len(e.value))
-        if e.op == "narrow": return AgType("char")
+        if e.op == "convert": return e.value
+        if e.op == "cast":
+            target = e.value
+            actual = self.converted(e.children[0], env)
+            if target.name == "void": return target
+            if target.name != "Pointer": self.type_exists(target)
+            if target.name == "Pointer":
+                target = e.value = self.resolve(target, env)
+                self.same(target, actual, e.line)
+            elif not (target.name in NUMERIC and actual.name in NUMERIC or
+                      target.name == "bool" and actual.name in ("Pointer", "Null")):
+                raise AgError(f"invalid cast from {actual} to {target}")
+            return target
         if e.op == "sizeof":
             ty = self.resolve(e.value, env) if e.value else self.expr(e.children[0], env)
             e.op, e.value, e.children = "literal", self.sizeof(ty), None
@@ -1437,22 +1698,22 @@ class Checker:
                 raise AgError(f"line {e.line}: free cannot discard const")
             return AgType("void")
         if e.op=="literal":
+            if e.precision: return AgType(e.precision)
             return AgType("bool") if isinstance(e.value,bool) else AgType("int")
         if e.op=="name":
             for scope in reversed(env):
                 if e.value in scope: return scope[e.value]
             raise AgError(f"line {e.line}: unknown variable {e.value}")
         if e.op=="struct_init":
-            if e.value not in self.visible_structs: raise AgError(f"line {e.line}: designated initializer needs a known structure type")
+            if e.value not in self.structs: raise AgError(f"line {e.line}: designated initializer needs a known structure type")
             expected = self.structs[e.value]; given = {}
             for n, x in e.children:
                 if n in given or n not in expected: raise AgError(f"line {e.line}: duplicate or unknown field {n}")
                 given[n] = self.expr_expected(x, expected[n], env)
-            if set(given) != set(expected): raise AgError(f"line {e.line}: incomplete {e.value} initializer")
-            for n, t in expected.items(): self.same(t, given[n], e.line)
+            for n, t in given.items(): self.same(expected[n], t, e.line)
             return AgType(e.value)
         if e.op=="compound_literal":
-            if e.children[0].op not in ("array_init", "char_init"):
+            if e.children[0].op not in ("array_init", "char_init") and not (e.children[0].op == "struct_init" and e.children[0].value):
                 e.value = self.initialize(e.value, e.children[0], env)
             return e.value
         if e.op == "list": raise AgError("array initializer needs a declared type")
@@ -1461,7 +1722,7 @@ class Checker:
             if t.name not in self.structs or e.value not in self.structs[t.name]: raise AgError(f"line {e.line}: unknown field {e.value} on {t}")
             return t.member(self.structs[t.name][e.value])
         if e.op in ("index", "pointer_index"):
-            t=self.expr(e.children[0],env); self.same(AgType("int"),self.expr(e.children[1],env),e.line)
+            t=self.expr(e.children[0],env); self.integer_expr(e.children[1], env)
             if t.name == "Pointer": e.op = "pointer_index"
             elif t.name == "Array": e.value = t.length
             else: raise AgError(f"line {e.line}: indexing requires an array or pointer")
@@ -1485,49 +1746,69 @@ class Checker:
                 self.same(target, self.expr_expected(e.children[1], target, env), e.line)
             else:
                 if target.name == "Pointer":
-                    if e.value not in ("++", "--", "+=", "-="):
-                        raise AgError("invalid pointer update")
+                    if e.value not in ("++", "--", "+=", "-="): raise AgError("invalid pointer update")
+                    if e.op == "assign": self.integer_expr(e.children[1], env)
                 else:
-                    self.same(AgType("int"), target, e.line)
-                if e.op == "assign": self.same(AgType("int"), self.expr(e.children[1], env), e.line)
-                e.byte_target = target.name == "char"
+                    if target.name not in NUMERIC or target.name == "bool": raise AgError("invalid update target")
+                    if e.op == "assign":
+                        rhs = e.children[1]; actual = self.expr(rhs, env)
+                        if actual.name not in NUMERIC: raise AgError("expected numeric operand")
+                        if e.value not in ("+=", "-=", "*=", "/=") and (target.name in REAL or actual.name in REAL):
+                            raise AgError("expected integer operands")
+                        if target.name in REAL or actual.name in REAL:
+                            e.precision = "double" if "double" in (target.name, actual.name) else "float"
+                        if actual.name in ("bool", "char"): self.coerce(rhs, actual, AgType.int())
+                    e.numeric_target = target.name
             return target
         if e.op == "comma":
             self.expr(e.children[0], env)
             return self.converted(e.children[1], env)
         if e.op == "conditional":
             cond, yes, no = e.children
-            self.same(AgType("bool"), self.expr(cond, env), e.line)
+            self.condition(cond, env)
             a, b = self.converted(yes, env), self.converted(no, env)
-            if a.name in ("int", "char") and b.name in ("int", "char"): return AgType("int")
+            if a.name in NUMERIC and b.name in NUMERIC: return self.common_numeric(yes, no, a, b)
             if a.name == "Null": a, b = b, a
             if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             self.same(a, b, e.line)
             return a
         if e.op=="unary":
-            t=self.expr(e.children[0],env); want=AgType("bool") if e.value=="!" else AgType("int"); self.same(want,t,e.line); return want
+            child = e.children[0]
+            if e.value == "!": return self.condition(child, env)
+            ty = self.expr(child, env)
+            if ty.name in REAL and e.value != "~": return ty
+            if ty.name not in INTEGRAL: raise AgError("invalid unary operand")
+            return self.coerce(child, ty, AgType.int())
         if e.op=="binary":
             op = e.value
+            left, right = e.children
+            if op in ("&&", "||"):
+                self.condition(left, env); self.condition(right, env); return AgType.bool()
             a, b = (self.converted(child, env) for child in e.children)
-            if a.name == "char": a = AgType("int")
-            if b.name == "char": b = AgType("int")
+            if a.name in NUMERIC and b.name in NUMERIC:
+                ty = self.common_numeric(left, right, a, b)
+                if op in ("==", "!=", "<", "<=", ">", ">="): return AgType.bool()
+                if ty.name in REAL:
+                    if op not in ("+", "-", "*", "/"): raise AgError("expected integer operands")
+                    e.precision = ty.name
+                return ty
+            if a.name in INTEGRAL: a = self.coerce(left, a, AgType.int())
+            if b.name in INTEGRAL: b = self.coerce(right, b, AgType.int())
             if op in ("+", "-") and a.name == "Pointer" and b.name == "int": return a
             if op == "+" and a.name == "int" and b.name == "Pointer": return b
             if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             if op in ("-", "<", "<=", ">", ">=") and a.name == b.name == "Pointer":
                 self.same(a, b, e.line)
                 return AgType("int" if op == "-" else "bool")
-            if op in ("&&","||"): self.same(AgType("bool"),a,e.line); self.same(a,b,e.line); return AgType("bool")
             if op in ("==","!="):
                 if a.name == "Null": a, b = b, a
                 self.same(a,b,e.line)
                 if not self.comparable(a): raise AgError(f"line {e.line}: {a} does not support equality")
                 return AgType("bool")
-            self.same(AgType("int"),a,e.line); self.same(a,b,e.line)
-            return AgType("bool") if op in ("<","<=",">",">=") else AgType("int")
+            raise AgError(f"line {e.line}: invalid operands {a} {op} {b}")
         raise AgError(f"line {e.line}: unsupported expression {e.op}")
     def comparable(self,ty):
-        if ty.name in ("int","bool","char","Pointer","Null"): return True
+        if ty.name in NUMERIC or ty.name in ("Pointer","Null"): return True
         return ty.name in self.structs and all(self.comparable(t) for t in self.structs[ty.name].values())
 
 
