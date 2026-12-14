@@ -1,0 +1,25 @@
+struct Node {
+    int value;
+    Node *next;
+}
+
+Node *push(Node *head, int value) {
+    Node *node = alloc(Node);
+    node->value = value;
+    node->next = head;
+    return node;
+}
+
+int main() {
+    Node *head = NULL;
+    head = push(head, 19);
+    head = push(head, 23);
+    int sum = 0;
+    while (head != NULL) {
+        sum += head->value;
+        Node *next = head->next;
+        free(head);
+        head = next;
+    }
+    return sum;
+}

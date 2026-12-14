@@ -1,6 +1,6 @@
 # AgLang User Guide
 
-AgLang is a strongly typed, C-style language for writing decision logic in controlled virtual environments. Programs combine functions with structured data rather than classes and objects. AgLang has no pointers, inheritance, or manual memory management.
+AgLang is a strongly typed, C-style language for writing decision logic in controlled virtual environments. Programs combine functions with structured data rather than classes and objects. Typed pointers refer only to AgLang-managed storage.
 
 This guide covers the C-style AgLang language: `int`, `bool`, `str`, C-style array declarations, structures, functions, local variables, and control flow.
 
@@ -87,7 +87,7 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-import struct const if else while for break continue return true false int bool str void
+import struct const if else while for break continue return true false int bool str void NULL alloc free
 ```
 
 Built-in function names `str_len` and `array_len` cannot be redeclared.
@@ -143,7 +143,17 @@ The minus sign is a unary operator. The direct spelling `-9223372036854775808` i
 
 ### Value semantics
 
-Assignments, arguments, and return values have value semantics. Reassigning one variable never changes another variable or a caller's argument. Mutable local arrays and structure fields may be updated through a mutable root variable, but no address or alias is exposed to the program. A runtime may share storage internally without exposing pointers.
+Assignments, arguments, and return values have value semantics. Updating a copy of an array or structure does not update the original. Copying a pointer, including a pointer field in a copied structure, copies the address rather than the pointed-to object.
+
+### Pointers
+
+Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write the target, and `p->field` as shorthand for `(*p).field`. A structure may refer to itself through a pointer field but cannot contain itself by value. `NULL` is the only null pointer literal, and pointers cannot be implicitly converted to integers or booleans.
+
+`&` accepts mutable locals, their fields, and locations reached through a valid pointer. Immutable bindings (including parameters) and array elements are not addressable. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
+
+`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, an empty string or array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
+
+Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Allocation is budgeted; any remaining heap objects are reclaimed when the current `run()` or Python-bound invocation ends. Neither direction of the Python bridge accepts pointers in a signature, even when nested in structures or arrays.
 
 ## Variables and scope
 
@@ -335,8 +345,8 @@ The following table lists operators from highest to lowest precedence:
 
 | Level | Operators | Operands |
 | --- | --- | --- |
-| Postfix | `f(...)`, `.field`, `[index]` | Function call, field access, array indexing |
-| Unary | `!`, `-` | `bool` for `!`; `int` for `-` |
+| Postfix | `f(...)`, `.field`, `->field`, `[index]` | Function call, field access, pointer field access, array indexing |
+| Unary | `!`, `-`, `&`, `*` | Boolean negation, integer negation, address of a mutable location, pointer dereference |
 | Multiplicative | `*`, `/`, `%` | Two `int` values |
 | Additive | `+`, `-` | Two `int` values; `+` also accepts two strings |
 | Ordering | `<`, `<=`, `>`, `>=` | Two `int` values |
@@ -361,7 +371,7 @@ Division or remainder by zero is a runtime error. Both `-9223372036854775808 / -
 
 ### Equality
 
-`int`, `bool`, and `str` support equality with values of exactly the same type. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
+`int`, `bool`, and `str` support equality with values of exactly the same type. Pointers support equality with pointers of the same type or with `NULL`. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
 
 ### Short-circuit conditions
 
@@ -475,8 +485,8 @@ AgLang uses a function-oriented C-style model, not an object-oriented language. 
 The following features are not supported:
 
 - Classes, methods, inheritance, interfaces, or operator overloading.
-- Pointers, references, address arithmetic, or explicit allocation and deallocation.
-- Floating-point numbers, character values, null, tuples, enums, or union types.
+- Pointer arithmetic, array-to-pointer decay, raw addresses, `void *`, or function pointers.
+- Floating-point numbers, character values, tuples, enums, or union types.
 - User-defined generics, function overloading, function values, or anonymous functions.
 - Global mutable state, source-file imports, packages, macros, or dynamic loading.
 - Exceptions, threads, asynchronous syntax, or unrestricted system access.

@@ -42,7 +42,7 @@ def lex(source: str) -> list[Token]:
     i = 0
     line = col = 1
     two = {"==", "!=", "<=", ">=", "&&", "||", "++", "--",
-           "+=", "-=", "*=", "/=", "%="}
+           "+=", "-=", "*=", "/=", "%=", "->"}
     while i < len(source):
         c = source[i]
         if c.isspace():
@@ -93,7 +93,7 @@ def lex(source: str) -> list[Token]:
             word = source[j:i]
             tokens.append(Token(word if word in {
                 "import", "struct", "const", "if", "else",
-                "while", "for", "break", "continue", "return", "true", "false",
+                "while", "for", "break", "continue", "return", "true", "false", "NULL", "alloc", "free",
             } else "id", word, ln, cl)); continue
         if c in "0123456789":
             # 处理整数
@@ -104,7 +104,7 @@ def lex(source: str) -> list[Token]:
         # 处理长度为二的运算符
         if op in two: tokens.append(Token(op, op, ln, cl)); i += 2; col += 2; continue
         # 处理长度为一的符号
-        if c in "{}()[];,:.+-*/%!<> =":
+        if c in "{}()[];,:.+-*/%!<>& =":
             if c != " ": tokens.append(Token(c, c, ln, cl))
             i += 1; col += 1; continue
         raise AgError(f"{ln}:{cl}: invalid character {c!r}")
@@ -134,7 +134,10 @@ class Type:
     name: str
     element: Type | None = None
 
-    def __str__(self): return f"{self.element}[]" if self.name == "List" else self.name
+    def __str__(self):
+        if self.name == "List": return f"{self.element}[]"
+        if self.name == "Pointer": return f"{self.element}*"
+        return self.name
 
 
 @dataclass(frozen=True)
@@ -164,7 +167,7 @@ class Parser:
         return None
     def name(self):
         t = self.take("id")
-        if t.value in {"int", "bool", "str", "void", "str_len", "array_len"}:
+        if t.value in {"int", "bool", "str", "void", "List", "Pointer", "Null", "str_len", "array_len"}:
             raise AgError(f"{t.line}:{t.col}: reserved name {t.value}")
         return t.value
     def is_type_start(self):
@@ -179,7 +182,11 @@ class Parser:
     def typ(self):
         token = self.take("id"); n = token.value
         if n not in self.known_types: raise AgError(f"{token.line}:{token.col}: type {n} must be declared before use")
-        return self.array_suffix(Type(n))
+        ty = Type(n)
+        while self.t.kind in ("*", "["):
+            if self.accept("*"): ty = Type("Pointer", ty)
+            else: ty = self.array_suffix(ty)
+        return ty
     def program(self):
         structs = {}
         funcs = {
@@ -202,6 +209,8 @@ class Parser:
                         element = ty
                         while isinstance(element, Type) and element.name == "List":
                             element = element.element
+                        if isinstance(element, Type) and element.name == "Pointer":
+                            raise AgError(f"type {element} cannot cross the Python boundary")
                         if not isinstance(element, Type) or element.name not in self.known_types - {"void"}:
                             raise AgError(f"host structure {name} field {field} uses an undeclared type")
                     structs[name] = dict(fields); self.known_types.add(name)
@@ -214,14 +223,17 @@ class Parser:
                 continue
             if self.accept("struct"):
                 n = self.name(); self.take("{"); fields = {}
+                if n in structs or n in funcs: raise AgError(f"duplicate declaration {n}")
+                self.known_types.add(n)
                 while self.t.kind != "}":
                     ty = self.typ(); fn = self.name(); ty = self.array_suffix(ty); self.take(";")
+                    element = ty
+                    while element.name == "List": element = element.element
+                    if element.name == n: raise AgError(f"recursive value field {n}.{fn} requires a pointer")
                     if fn in fields: raise AgError(f"duplicate field {fn}")
                     fields[fn] = ty
                 self.take("}")
-                if n in structs or n in funcs: raise AgError(f"duplicate declaration {n}")
                 structs[n] = fields
-                self.known_types.add(n)
                 self.accept(";")
             else:
                 rt = self.typ(); n = self.name(); self.take("("); params = []
@@ -241,7 +253,7 @@ class Parser:
         if not name.isascii() or not name.isidentifier() or name in {
             "import", "struct", "const", "if", "else", "while", "for",
             "break", "continue", "return", "true", "false", "int", "bool", "str", "void",
-            "List", "str_len", "array_len", "main"
+            "List", "Pointer", "Null", "NULL", "alloc", "free", "str_len", "array_len", "main"
         }: raise AgError(f"invalid host export name {name}")
     def block(self):
         start = self.take("{"); out = []
@@ -270,7 +282,7 @@ class Parser:
             elif self.t.kind in ("++", "--"):
                 op = self.take().kind
                 result = Stmt("update", (e, op), line=t.line)
-            elif e.op == "call":
+            elif e.op in ("call", "free", "alloc"):
                 result = Stmt("expr", children=[e], line=t.line)
             else:
                 raise AgError(f"{t.line}:{t.col}: expression is not a statement")
@@ -328,6 +340,14 @@ class Parser:
         if t.kind == "-" and self.t.kind == "int" and self.t.value.lstrip("0") == "9223372036854775808":
             self.take(); e = Expr("literal", -9223372036854775808, line=t.line)
         elif t.kind in ("!", "-"): e = Expr("unary", t.kind, [self.expr(7)], t.line)
+        elif t.kind in ("&", "*"):
+            e = Expr("address" if t.kind == "&" else "deref", children=[self.expr(7)], line=t.line)
+        elif t.kind == "NULL": e = Expr("null", line=t.line)
+        elif t.kind in ("alloc", "free"):
+            self.take("(")
+            e = (Expr("alloc", self.typ(), line=t.line) if t.kind == "alloc"
+                 else Expr("free", children=[self.expr()], line=t.line))
+            self.take(")")
         elif t.kind == "(":
             if self.is_type_start():
                 ty = self.typ(); self.take(")")
@@ -353,6 +373,8 @@ class Parser:
                 self.take(")"); e = Expr("call", e, args, e.line); continue
             if self.accept("."):
                 e = Expr("field", self.name(), [e], e.line); continue
+            if self.accept("->"):
+                e = Expr("field", self.name(), [Expr("deref", children=[e], line=e.line)], e.line); continue
             if self.accept("["):
                 idx=self.expr(); self.take("]"); e=Expr("index", children=[e,idx], line=e.line); continue
             p = self.PRE.get(self.t.kind, 0)
@@ -361,10 +383,43 @@ class Parser:
         return e
 
 
+@dataclass(eq=False)
+class Cell:
+    value: object
+    heap: bool = False
+    alive: bool = True
+
+    def release(self):
+        self.alive = False
+        self.value = None
+
+
+@dataclass(frozen=True)
+class Location:
+    cell: Cell
+    path: tuple[str | int, ...] = ()
+
+
 class Interpreter:
     def __init__(self, structs, funcs):
         self.structs=structs; self.steps=0; self.depth=0; self.allocated=0
         self.functions = {function.id: function for function in funcs.values()}
+        self.heap = set()
+    def close(self):
+        for cell in self.heap: cell.release()
+        self.heap.clear()
+    @staticmethod
+    def leave_scope(env):
+        for cell in env.pop().values(): cell.release()
+    def zero_value(self, ty):
+        if ty.name == "int": return 0
+        if ty.name == "bool": return False
+        if ty.name == "str": return ""
+        if ty.name == "List": return []
+        if ty.name == "Pointer": return None
+        fields = self.structs[ty.name]
+        self.allocate(len(fields))
+        return (ty.name, {key: self.zero_value(field) for key, field in fields.items()})
     def tick(self, line):
         self.steps += 1
         if self.steps > 1_000_000: raise AgError(f"line {line}: execution limit exceeded")
@@ -392,8 +447,8 @@ class Interpreter:
             return self.language_value(rt, result, f"host function {name} result")
         if body is None: raise AgError(f"function {name} has no implementation")
         env=[{}]
-        for (ty,pn), val in zip(params,args): env[0][pn]=[val,False,ty]
         if self.depth >= 64: raise AgError("resource limit exceeded: maximum call depth (64)")
+        for (_,pn), val in zip(params,args): env[0][pn]=Cell(val)
         self.depth += 1
         try:
             return self.call_body(name, rt, body, env)
@@ -401,12 +456,12 @@ class Interpreter:
             raise AgError(f"{exc}\n  in {name}()") from None
         finally:
             self.depth -= 1
+            self.leave_scope(env)
     def call_body(self, name, rt, body, env):
         try: self.exec(body,env)
         except Return as r:
             if rt.name == "void":
                 if r.value is not None: raise AgError(f"void function {name} cannot return a value")
-            elif r.value is None: raise AgError(f"function {name} must return {rt}")
             else: self.check_value(rt,r.value)
             return r.value
         if rt.name != "void": raise AgError(f"function {name} did not return a value")
@@ -424,8 +479,27 @@ class Interpreter:
             return e.value
         if e.op == "name":
             for scope in reversed(env):
-                if e.value in scope: return scope[e.value][0]
+                if e.value in scope: return scope[e.value].value
             raise AgError(f"line {e.line}: unknown variable {e.value}")
+        if e.op == "null": return None
+        if e.op == "address":
+            location = self.location(e.children[0], env)
+            self.load(location)
+            return location
+        if e.op == "deref": return self.load(self.location(e, env))
+        if e.op == "alloc":
+            self.allocate(1)
+            cell = Cell(self.zero_value(e.value), heap=True)
+            self.heap.add(cell)
+            return Location(cell)
+        if e.op == "free":
+            pointer = self.eval(e.children[0], env)
+            if pointer is None: return None
+            if not pointer.cell.heap or pointer.path: raise AgError("free requires a heap base pointer")
+            if not pointer.cell.alive: raise AgError("double free")
+            self.heap.remove(pointer.cell)
+            pointer.cell.release()
+            return None
         if e.op == "list":
             self.allocate(len(e.children))
             return [self.eval(x,env) for x in e.children]
@@ -468,7 +542,8 @@ class Interpreter:
                 return a or self.require_bool(self.eval(e.children[1],env))
             b=self.eval(e.children[1],env)
             if op in ("==","!="):
-                if type(a)!=type(b): raise AgError("equality operands must have matching types")
+                if type(a)!=type(b) and a is not None and b is not None:
+                    raise AgError("equality operands must have matching types")
                 ans=a==b
                 return ans if op=="==" else not ans
             if op=="+" and isinstance(a,str) and isinstance(b,str):
@@ -493,93 +568,103 @@ class Interpreter:
     def require_bool(v):
         if not isinstance(v,bool): raise AgError("condition must be bool")
         return v
-    def root_name(self, e):
-        while e.op in ("field", "index"):
-            e = e.children[0]
-        return e.value if e.op == "name" else None
-    def set_lvalue(self, target, value, env):
-        root = self.root_name(target)
-        if root is None: raise AgError("assignment target must be a variable, field, or array element")
-        cell = next((scope[root] for scope in reversed(env) if root in scope), None)
-        if cell is None: raise AgError(f"unknown variable {root}")
-        if not cell[1]: raise AgError(f"cannot assign immutable variable {root}")
-        if target.op == "name":
-            self.check_value(cell[2], value); cell[0] = value; return
-        if target.op == "field":
-            obj = self.eval(target.children[0], env)
-            if not (isinstance(obj, tuple) and len(obj) == 2 and isinstance(obj[1], dict)):
-                raise AgError("field assignment on non-structure")
-            if target.value not in obj[1]: raise AgError(f"unknown field {target.value}")
-            ty = self.structs[obj[0]][target.value]
-            self.check_value(ty, value); obj[1][target.value] = value; return
-        if target.op == "index":
-            vals = self.eval(target.children[0], env); idx = self.eval(target.children[1], env)
-            if not isinstance(idx, int) or isinstance(idx, bool): raise AgError("array index must be int")
-            if not isinstance(vals, list) or idx < 0 or idx >= len(vals): raise AgError("array index out of range")
-            base_type = self.lvalue_type(target.children[0], env)
-            self.check_value(base_type.element, value); vals[idx] = value; return
-        raise AgError("invalid assignment target")
-    def lvalue_type(self, e, env):
+    def location(self, e, env):
+        self.tick(e.line)
         if e.op == "name":
             for scope in reversed(env):
-                if e.value in scope: return scope[e.value][2]
+                if e.value in scope: return Location(scope[e.value])
             raise AgError(f"unknown variable {e.value}")
-        if e.op == "field":
-            base = self.lvalue_type(e.children[0], env)
-            if base.name not in self.structs or e.value not in self.structs[base.name]:
-                raise AgError(f"unknown field {e.value} on {base}")
-            return self.structs[base.name][e.value]
-        if e.op == "index":
-            base = self.lvalue_type(e.children[0], env)
-            if base.name != "List": raise AgError("index assignment requires an array")
-            return base.element
-        raise AgError("assignment target must be a variable, field, or array element")
+        if e.op == "deref":
+            pointer = self.eval(e.children[0], env)
+            if pointer is None: raise AgError(f"line {e.line}: null pointer dereference")
+            return pointer
+        if e.op in ("field", "index"):
+            base = self.location(e.children[0], env)
+            key = e.value if e.op == "field" else self.eval(e.children[1], env)
+            return Location(base.cell, (*base.path, key))
+        raise AgError("invalid assignment target")
+    def walk_location(self, location):
+        if not location.cell.alive: raise AgError("dangling pointer dereference")
+        value = location.cell.value
+        parents = []
+        for key in location.path:
+            self.tick(1)
+            parents.append((value, key))
+            if isinstance(key, int):
+                if not 0 <= key < len(value): raise AgError("array index out of range")
+                value = value[key]
+            else:
+                value = value[1][key]
+        return value, parents
+    def load(self, location):
+        return self.walk_location(location)[0]
+    def store(self, location, value):
+        _, parents = self.walk_location(location)
+        # Rebuild the path instead of mutating aggregates shared by value copies.
+        for parent, key in reversed(parents):
+            if isinstance(key, int):
+                self.allocate(len(parent))
+                items = parent.copy(); items[key] = value; value = items
+            else:
+                self.allocate(len(parent[1]))
+                fields = parent[1].copy(); fields[key] = value; value = (parent[0], fields)
+        location.cell.value = value
     def update_lvalue(self, target, op, env):
-        value = self.eval(target, env)
+        location = self.location(target, env)
+        value = self.load(location)
         if not isinstance(value, int) or isinstance(value, bool): raise AgError(f"{op} expects int lvalue")
-        self.set_lvalue(target, self.checked(value + (1 if op == "++" else -1)), env)
+        self.store(location, self.checked(value + (1 if op == "++" else -1)))
+    def exec_scope(self, s, env):
+        env.append({})
+        try: self.exec(s, env)
+        finally: self.leave_scope(env)
     def exec(self,s,env):
         self.tick(s.line)
         if s.op=="block":
             env.append({})
             try:
                 for x in s.children: self.exec(x,env)
-            finally: env.pop()
+            finally: self.leave_scope(env)
         elif s.op=="decl":
             name,ty,mutable=s.value; v=self.eval(s.children[0],env)
             self.check_value(ty,v)
             if any(name in scope for scope in env): raise AgError(f"duplicate or shadowed name {name}")
-            env[-1][name]=[v,mutable,ty]
+            env[-1][name]=Cell(v)
         elif s.op=="assign":
-            self.set_lvalue(s.value, self.eval(s.children[0], env), env)
+            value = self.eval(s.children[0], env)
+            self.store(self.location(s.value, env), value)
         elif s.op=="compound":
             target, op = s.value
-            left = self.eval(target, env); right = self.eval(s.children[0], env)
+            location = self.location(target, env)
+            left = self.load(location); right = self.eval(s.children[0], env)
             if not isinstance(left, int) or isinstance(left, bool) or not isinstance(right, int) or isinstance(right, bool):
                 raise AgError(f"{op} expects int operands")
             arithmetic = {"+=":"+", "-=":"-", "*=":"*", "/=":"/", "%=":"%"}[op]
             result = self.eval_inner(Expr("binary", arithmetic, [Expr("literal", left), Expr("literal", right)], s.line), env)
-            self.set_lvalue(target, result, env)
+            self.store(location, result)
         elif s.op=="update":
             target, op = s.value; self.update_lvalue(target, op, env)
         elif s.op=="expr": self.eval(s.children[0],env)
         elif s.op=="return": raise Return(None if s.children[0] is None else self.eval(s.children[0],env))
         elif s.op=="if":
-            if self.require_bool(self.eval(s.children[0],env)): self.exec(s.children[1],env)
-            elif s.children[2] is not None: self.exec(s.children[2],env)
+            if self.require_bool(self.eval(s.children[0],env)): self.exec_scope(s.children[1],env)
+            elif s.children[2] is not None: self.exec_scope(s.children[2],env)
         elif s.op=="while":
             while self.require_bool(self.eval(s.children[0],env)):
-                try: self.exec(s.children[1],env)
+                try: self.exec_scope(s.children[1],env)
                 except Continue: continue
                 except Break: break
         elif s.op=="for":
             init, cond, post, body = s.children
-            if init is not None: self.exec(init, env)
-            while cond is None or self.require_bool(self.eval(cond, env)):
-                try: self.exec(body, env)
-                except Break: break
-                except Continue: pass
-                if post is not None: self.exec(post, env)
+            env.append({})
+            try:
+                if init is not None: self.exec(init, env)
+                while cond is None or self.require_bool(self.eval(cond, env)):
+                    try: self.exec_scope(body, env)
+                    except Break: break
+                    except Continue: pass
+                    if post is not None: self.exec(post, env)
+            finally: self.leave_scope(env)
         elif s.op=="break": raise Break()
         elif s.op=="continue": raise Continue()
     def check_value(self,ty,v):
@@ -587,6 +672,7 @@ class Interpreter:
         if ty.name in valid and not valid[ty.name](): raise AgError(f"expected {ty}")
         if ty.name == "int": self.checked(v)
         if ty.name == "void" and v is not None: raise AgError("expected void")
+        if ty.name == "Pointer" and v is not None and not isinstance(v, Location): raise AgError(f"expected {ty}")
         if ty.name=="List":
             if not isinstance(v,list): raise AgError(f"expected {ty}")
             for x in v:
@@ -600,6 +686,7 @@ class Interpreter:
                 self.tick(1); self.check_value(field_type,v[1][field])
     def host_value(self, value):
         self.tick(1)
+        if isinstance(value, Location): raise AgError("pointers cannot cross the Python boundary")
         if isinstance(value, tuple):
             self.allocate(len(value[1]))
             return {key: self.host_value(item) for key, item in value[1].items()}
@@ -673,9 +760,9 @@ class Checker:
     def type_exists(self, ty, allow_void=False):
         if not isinstance(ty, Type): raise AgError("expected a Type declaration")
         if ty.name == "void" and allow_void: return
-        if ty.name not in ("int","bool","str") and ty.name not in self.structs and ty.name != "List": raise AgError(f"unknown type {ty}")
-        if ty.name == "List":
-            if ty.element is None: raise AgError(f"invalid array type {ty}")
+        if ty.name not in ("int","bool","str", "List", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
+        if ty.name in ("List", "Pointer"):
+            if ty.element is None: raise AgError(f"invalid compound type {ty}")
             self.type_exists(ty.element)
         elif ty.element is not None:
             raise AgError(f"unexpected element type on {ty}")
@@ -697,6 +784,10 @@ class Checker:
         return (s.op=="return" or
                 s.op=="block" and any(self.returns(x) for x in s.children) or
                 s.op=="if" and s.children[2] is not None and self.returns(s.children[1]) and self.returns(s.children[2]))
+    def scoped_stmt(self, s, env, rt):
+        env.append({})
+        self.stmt(s, env, rt)
+        env.pop()
     def stmt(self,s,env,rt):
         self.line = s.line
         if s.op=="block":
@@ -711,7 +802,7 @@ class Checker:
             env[-1][n]=(t,s.value[2])
         elif s.op=="assign":
             target = s.value; target_type = self.lvalue(target, env, s.line)
-            self.same(target_type, self.expr(s.children[0], env), s.line)
+            self.same(target_type, self.expr_expected(s.children[0], target_type, env), s.line)
         elif s.op=="compound":
             target, op = s.value; target_type = self.lvalue(target, env, s.line)
             self.same(Type("int"), target_type, s.line); self.same(Type("int"), self.expr(s.children[0], env), s.line)
@@ -719,17 +810,22 @@ class Checker:
             target, _ = s.value; self.same(Type("int"), self.lvalue(target, env, s.line), s.line)
         elif s.op=="expr": self.expr(s.children[0],env)
         elif s.op=="return":
-            actual=Type("void") if s.children[0] is None else self.expr_expected(s.children[0], rt, env)
-            if rt.name == "void" and s.children[0] is not None: raise AgError(f"line {s.line}: void return must not have a value")
+            result = s.children[0]
+            actual=Type("void") if result is None else self.expr_expected(result, rt, env)
+            if rt.name == "void" and result is not None: raise AgError(f"line {s.line}: void return must not have a value")
+            if result is not None and result.op == "address":
+                target = result.children[0]
+                while target.op == "field": target = target.children[0]
+                if target.op == "name": raise AgError(f"line {s.line}: cannot return address of local {target.value}")
             self.same(rt,actual,s.line)
         elif s.op=="if":
             self.same(Type("bool"), self.expr(s.children[0], env), s.line)
-            self.stmt(s.children[1], env, rt)
-            if s.children[2] is not None: self.stmt(s.children[2], env, rt)
+            self.scoped_stmt(s.children[1], env, rt)
+            if s.children[2] is not None: self.scoped_stmt(s.children[2], env, rt)
         elif s.op=="while":
             self.same(Type("bool"), self.expr(s.children[0], env), s.line)
             self.loop_depth += 1
-            self.stmt(s.children[1], env, rt)
+            self.scoped_stmt(s.children[1], env, rt)
             self.loop_depth -= 1
         elif s.op=="for":
             env.append({})
@@ -737,13 +833,14 @@ class Checker:
             if init is not None: self.stmt(init, env, rt)
             if cond is not None: self.same(Type("bool"), self.expr(cond, env), s.line)
             self.loop_depth += 1
-            self.stmt(body, env, rt)
+            self.scoped_stmt(body, env, rt)
             self.loop_depth -= 1
             if post is not None: self.stmt(post, env, rt)
             env.pop()
         elif s.op in ("break", "continue"):
             if self.loop_depth == 0: raise AgError(f"line {s.line}: {s.op} outside loop")
     def same(self,a,b,line):
+        if a.name == "Pointer" and b.name == "Null": return
         if a!=b: raise AgError(f"line {line}: expected {a}, got {b}")
     def expr_expected(self, e, expected, env):
         if e.op == "compound_literal":
@@ -761,26 +858,43 @@ class Checker:
                 self.same(expected.element, self.expr_expected(item, expected.element, env), e.line)
             return expected
         return self.expr(e, env)
-    def lvalue(self, e, env, line):
+    def lvalue(self, e, env, line, *, address=False):
         if e.op == "name":
             for scope in reversed(env):
                 if e.value in scope:
-                    if not scope[e.value][1]: raise AgError(f"line {line}: cannot assign immutable variable {e.value}")
+                    if not scope[e.value][1]:
+                        action = "take address of" if address else "assign"
+                        raise AgError(f"line {line}: cannot {action} immutable variable {e.value}")
                     return scope[e.value][0]
             raise AgError(f"line {line}: unknown variable {e.value}")
         if e.op == "field":
-            base = self.lvalue(e.children[0], env, line)
+            base = self.lvalue(e.children[0], env, line, address=address)
             if base.name not in self.structs or e.value not in self.structs[base.name]:
                 raise AgError(f"line {line}: unknown field {e.value} on {base}")
             return self.structs[base.name][e.value]
         if e.op == "index":
+            if address: raise AgError(f"line {line}: array elements are not addressable")
             base = self.lvalue(e.children[0], env, line)
             self.same(Type("int"), self.expr(e.children[1], env), line)
             if base.name != "List": raise AgError(f"line {line}: indexing requires an array")
             return base.element
-        raise AgError(f"line {line}: assignment target must be a variable, field, or array element")
+        if e.op == "deref": return self.expr(e, env)
+        raise AgError(f"line {line}: target must be a variable, field, array element, or pointer dereference")
     def expr(self,e,env):
         self.line = e.line
+        if e.op == "null": return Type("Null")
+        if e.op == "address": return Type("Pointer", self.lvalue(e.children[0], env, e.line, address=True))
+        if e.op == "deref":
+            ty = self.expr(e.children[0], env)
+            if ty.name != "Pointer": raise AgError(f"line {e.line}: dereference requires a typed pointer")
+            return ty.element
+        if e.op == "alloc":
+            self.type_exists(e.value)
+            return Type("Pointer", e.value)
+        if e.op == "free":
+            ty = self.expr(e.children[0], env)
+            if ty.name not in ("Pointer", "Null"): raise AgError(f"line {e.line}: free requires a pointer")
+            return Type("void")
         if e.op=="literal":
             return Type("bool") if isinstance(e.value,bool) else Type("int") if isinstance(e.value,int) else Type("str")
         if e.op=="name":
@@ -837,6 +951,7 @@ class Checker:
             op=e.value; a=self.expr(e.children[0],env); b=self.expr(e.children[1],env)
             if op in ("&&","||"): self.same(Type("bool"),a,e.line); self.same(a,b,e.line); return Type("bool")
             if op in ("==","!="):
+                if a.name == "Null": a, b = b, a
                 self.same(a,b,e.line)
                 if not self.comparable(a): raise AgError(f"line {e.line}: {a} does not support equality")
                 return Type("bool")
@@ -845,7 +960,7 @@ class Checker:
             return Type("bool") if op in ("<","<=",">",">=") else Type("int")
         raise AgError(f"line {e.line}: unsupported expression {e.op}")
     def comparable(self,ty):
-        if ty.name in ("int","bool","str"): return True
+        if ty.name in ("int","bool","str","Pointer","Null"): return True
         return ty.name in self.structs and all(self.comparable(t) for t in self.structs[ty.name].values())
 
 
@@ -879,6 +994,8 @@ class Program:
                 raise AgError(f"runtime error: {exc}") from None
             except RecursionError:
                 raise AgError("runtime resource error: source or value nesting is too deep") from None
+            finally:
+                interpreter.close()
 
         invoke.__name__ = name
         return invoke

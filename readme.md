@@ -163,6 +163,11 @@ the LLM example.
 
 ### More runnable examples
 
+The [linked-list example](examples/basics/linked_list.ag) builds and frees a list
+using `Node *`, `->`, `alloc(Node)`, and `free`. Run it with
+`python aglang.py examples/basics/linked_list.ag`; it prints `42`. Pointers refer
+only to AgLang-managed storage and cannot cross the Python boundary.
+
 From the repository root:
 
 ```powershell
