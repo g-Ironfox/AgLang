@@ -81,6 +81,12 @@ assert run(source, modules={"tools": tools}) == 42
 - 只能在同一 VM 内使用类型匹配的有效引用。Python 用 `vm.free(ref)` 释放自己分配的基址，AgLang 用 `free(p)` 释放 `alloc(T)` 的结果。局部变量在作用域结束时失效，关闭 VM 后所有引用失效。
 - 可选工具 `from aglang_arena import Arena` 提供 `with Arena(vm) as frame`。退出时它会释放 `frame.alloc()` 和 `frame.array()` 创建的剩余对象，即使中途抛出异常也会清理。需要跨帧保留的数据直接用 `vm.alloc()` 分配。
 
+## 字符与文本
+
+`char` 保存一个 0 到 255 的无符号字节。`char name[] = "你好"` 创建可写数组，`char *name = "你好"` 指向只读字面量。`strlen(name)` 返回 6 个 UTF-8 字节，数组的 `sizeof(name)` 为 7，包含末尾的 `\0`。比较内容用 `strcmp(a, b) == 0`，指针的 `==` 比较地址。
+
+Python 侧使用 `buf = vm.alloc("char", 7)` 分配空间，`buf.write_cstr("你好")` 写入文本，`buf.read_cstr()` 读回文本。缓冲区需要为终止符多留一个字节。空间不足会报错。
+
 ## 定长数组和指针
 
 ```c

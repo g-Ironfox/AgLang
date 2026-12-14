@@ -39,11 +39,11 @@ class PointerTests(unittest.TestCase):
 
     def test_null_and_zero_initialization(self):
         self.assertEqual(run('''
-            struct Value { int n; bool b; str text; int items[2]; Value *next; }
+            struct Value { int n; bool b; char text[2]; int items[2]; Value *next; }
             Value *nothing() { return NULL; }
             int main() {
                 Value *v = alloc(Value);
-                if (v->n != 0 || v->b || v->text != "" || v->items[1] != 0
+                if (v->n != 0 || v->b || v->text[0] != 0 || v->items[1] != 0
                     || NULL != v->next || nothing() != NULL) { return 1; }
                 free(v);
                 free(NULL);

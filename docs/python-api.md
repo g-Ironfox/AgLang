@@ -89,7 +89,8 @@ before using them in host fields. Register only the modules a script needs.
 | --- | --- | --- |
 | `int` | `Type("int")` | Signed 64-bit `int`, excluding `bool` |
 | `bool` | `Type("bool")` | `bool` |
-| `str` | `Type("str")` | UTF-8 encodable `str` |
+| `char` | `Type("char")` | Python integer from 0 to 255 |
+| `char *` | `Type("Pointer", Type("char"))` | `AgRef` to bytes, or `None` |
 | `State` | `Type("State")` | `dict` with exactly the declared fields |
 | `int items[3]` inside a structure | `Type("Array", Type("int"), 3)` | A copied `list` of exactly three integers |
 | `int *` | `Type("Pointer", Type("int"))` | Live `AgRef` to `int` in this VM, or `None` for `NULL` |
@@ -109,7 +110,7 @@ identity and lifetime. A Python integer cannot serve as an address.
 ## Allocate and access storage
 
 - `vm.alloc(ty, count=1)` initializes a positive number of elements. Initial
-  values are zero, `False`, empty text, a recursively initialized array, `NULL`, or a structure
+  values are zero, `False`, a zero byte, a recursively initialized array, `NULL`, or a structure
   whose fields follow these rules.
 - `vm.array(ty, values)` copies a nonempty Python list into VM storage. Later
   changes to the buffer leave the original Python list unchanged. Both methods
@@ -149,6 +150,25 @@ with program.create_vm() as vm:
     assert not score.valid
 ```
 
+## UTF-8 buffers
+
+`read_cstr()` decodes the bytes up to the first NUL. `write_cstr(text)` returns
+the UTF-8 byte count and writes a trailing zero. It rejects embedded NUL and
+checks capacity before writing. Allocate room for the terminator. A callback
+can use the same helpers on a borrowed `char *`. Use integer indexing for
+binary data, including arbitrary bytes and embedded zeros.
+
+```python
+import aglang
+
+program = aglang.compile("int length(char *s) { return strlen(s); }")
+with program.create_vm() as vm:
+    buf = vm.alloc("char", 7)
+    assert buf.write_cstr("你好") == 6
+    assert vm.function("length")(buf) == 6
+    assert buf.read_cstr() == "你好"
+```
+
 ## Ownership and errors
 
 | Created by | Released by |
@@ -168,7 +188,7 @@ while the VM executes. Re-entering the same VM or closing it during a call
 raises `AgError`. Each invocation resets its work budget. The default live
 storage limit is 8,000,000 logical units, configurable with
 `program.create_vm(memory_limit=...)`. A stored value costs one unit plus
-its UTF-8 bytes or recursively stored contents. A pointer costs one unit.
+its recursively stored contents. A pointer costs one unit.
 
 Catch `aglang.AgError` for language, binding, invalid reference, and budget
 errors. Failed calls can leave earlier writes and external effects visible.

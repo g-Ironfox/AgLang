@@ -20,8 +20,9 @@ def scripted_model(messages):
 
 
 def create_react_module(model=scripted_model, *, report=print):
-    text = Type("str")
-    def next_step(question, history, count):
+    text = Type("Pointer", Type("char"))
+
+    def next_step(question, history, count, action, argument):
         messages = [
             {"role": "system", "content": (
                 'Reply with one raw JSON object: {"action":"lookup","argument":"hours"}'
@@ -29,7 +30,7 @@ def create_react_module(model=scripted_model, *, report=print):
                 '{"action":"finish","argument":"your answer"}. '
                 'Use tool observations to answer. You have at most three turns.'
             )},
-            {"role": "user", "content": question},
+            {"role": "user", "content": question.read_cstr()},
         ]
         if history is None or not 0 <= count <= len(history):
             raise AgError("invalid history count")
@@ -37,9 +38,9 @@ def create_react_module(model=scripted_model, *, report=print):
             turn = history[i]
             messages.extend([
                 {"role": "assistant", "content": json.dumps({
-                    "action": "lookup", "argument": turn["argument"],
+                    "action": "lookup", "argument": turn["argument"].read_cstr(),
                 })},
-                {"role": "user", "content": "Observation: " + turn["observation"]},
+                {"role": "user", "content": "Observation: " + turn["observation"].read_cstr()},
             ])
         reply = model(messages)
         try:
@@ -50,25 +51,26 @@ def create_react_module(model=scripted_model, *, report=print):
                 or not isinstance(step["action"], str) or not step["action"].strip()
                 or not isinstance(step["argument"], str) or not step["argument"].strip()):
             raise AgError("ReAct action must have nonempty action and argument strings")
-        return step
+        action.write_cstr(step["action"])
+        argument.write_cstr(step["argument"])
 
-    def lookup(key):
-        return {
+    def lookup(key, output):
+        result = {
             "hours": "The museum is open Tuesday from 10:00 to 17:00.",
             "price": "Entry costs $8.",
-        }.get(key, "Unknown key. Use hours or price.")
+        }.get(key.read_cstr(), "Unknown key. Use hours or price.")
+        output.write_cstr(result)
 
     return HostModule(
         structs={
-            "ReactStep": {"action": text, "argument": text},
             "ReactTurn": {"argument": text, "observation": text},
         },
         functions={
-            "next_step": HostFunction((text, Type("Pointer", Type("ReactTurn")), Type("int")),
-                                      Type("ReactStep"), next_step),
-            "lookup": HostFunction((text,), text, lookup),
+            "next_step": HostFunction((text, Type("Pointer", Type("ReactTurn")), Type("int"), text, text),
+                                      Type("void"), next_step),
+            "lookup": HostFunction((text, text), Type("void"), lookup),
             "report": HostFunction((text, text), Type("void"),
-                                   lambda label, value: report(f"{label}: {value}")),
+                                   lambda label, value: report(f"{label.read_cstr()}: {value.read_cstr()}")),
         },
     )
 

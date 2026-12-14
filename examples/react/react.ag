@@ -1,24 +1,29 @@
 import react;
 
 int main() {
-    str question = "Can I visit the museum on Tuesday, and what does entry cost?";
+    char *question = "Can I visit the museum on Tuesday, and what does entry cost?";
     ReactTurn history[3];
+    char arguments[3][4096];
+    char observations[3][256];
+    char action[32];
 
     int count = 0;
     while (count < sizeof(history) / sizeof(history[0])) {
-        ReactStep step = next_step(question, history, count);
-        if (step.action == "finish") {
-            report("Answer", step.argument);
+        char *argument = arguments[count];
+        next_step(question, history, count, action, argument);
+        if (strcmp(action, "finish") == 0) {
+            report("Answer", argument);
             return 0;
         }
-        if (step.action != "lookup") {
+        if (strcmp(action, "lookup") != 0) {
             report("Error", "Unknown action");
             return 1;
         }
-        str observation = lookup(step.argument);
-        report("Action: lookup", step.argument);
+        char *observation = observations[count];
+        lookup(argument, observation);
+        report("Action: lookup", argument);
         report("Observation", observation);
-        history[count] = (ReactTurn){ .argument = step.argument, .observation = observation };
+        history[count] = (ReactTurn){ .argument = argument, .observation = observation };
         count = count + 1;
     }
     report("Error", "Step limit reached without an answer");

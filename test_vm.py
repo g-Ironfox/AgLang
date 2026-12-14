@@ -128,15 +128,15 @@ class VMTests(unittest.TestCase):
         arena.close()
 
     def test_memory_budget_tracks_live_storage(self):
-        program = compile('str *make() { return alloc(str); } void drop(str *p) { free(p); }')
-        with program.create_vm(memory_limit=4) as vm:
+        program = compile('struct Text { char data[3]; } Text *make() { return alloc(Text); } void drop(Text *p) { free(p); }')
+        with program.create_vm(memory_limit=5) as vm:
             p = vm.function('make')()
-            p.write('abc')
+            p.write({'data': [97, 98, 99]})
             with self.assertRaises(AgError): vm.alloc('int')
-            with self.assertRaises(AgError): p.write('abcd')
-            self.assertEqual(p.read(), 'abc')
+            with self.assertRaises(AgError): p.write({'data': [1, 2, 3, 4]})
+            self.assertEqual(p.read(), {'data': [97, 98, 99]})
             vm.function('drop')(p)
             with Arena(vm) as arena:
-                arena.alloc('int', 4)
+                arena.alloc('int', 5)
                 with self.assertRaises(AgError): vm.function('make')()
-            self.assertEqual(vm.function('make')().read(), '')
+            self.assertEqual(vm.function('make')().read(), {'data': [0, 0, 0]})

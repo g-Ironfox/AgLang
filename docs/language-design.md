@@ -2,7 +2,7 @@
 
 AgLang is a strongly typed, C-style language for writing decision logic in controlled virtual environments. Programs combine functions with structured data rather than classes and objects. Typed pointers refer only to AgLang-managed storage.
 
-This guide covers the C-style AgLang language: `int`, `bool`, `str`, C-style array declarations, structures, functions, local variables, and control flow.
+This guide covers the C-style AgLang language: `int`, `bool`, `char`, C-style array declarations, structures, functions, local variables, and control flow.
 
 ## Contents
 
@@ -88,10 +88,10 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-import struct const if else while for break continue return true false int bool str void NULL alloc free sizeof
+import struct const if else while for break continue return true false int bool char void NULL alloc free sizeof
 ```
 
-The built-in `str_len` and internal type names `Array`, `Pointer`, and `Null` are reserved.
+The built-ins `strlen` and `strcmp` and internal type names `Array`, `Pointer`, and `Null` are reserved.
 
 ### Comments and punctuation
 
@@ -121,7 +121,7 @@ Variable declarations, assignments, function-call statements, returns, and struc
 | --- | --- |
 | `int` | Signed 64-bit integers |
 | `bool` | `true` or `false` |
-| `str` | Immutable UTF-8 text |
+| `char` | Unsigned byte from 0 to 255 |
 | `T a[N]` | An array of `N` elements of type `T` |
 | `T *` | A typed address in this VM or `NULL` |
 | A structure name | A value containing the structure's declared fields |
@@ -133,7 +133,7 @@ Types must match exactly. Only pointers accept `NULL`. Non-array locals require 
 ```c
 int count = 3;
 bool enabled = true;
-str label = "ready";
+char label[] = "ready";
 int samples[] = {2, 4, 6};
 ```
 
@@ -153,7 +153,7 @@ Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write t
 
 `&` accepts mutable locals, their fields, and locations reached through a valid pointer. Mutable array elements are addressable. Immutable bindings (including parameters) cannot be addressed directly. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
 
-`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, an empty string, a recursively initialized array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
+`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, a zero byte, a recursively initialized array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
 
 Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Each VM owns its heap. `run()` and `program.function()` create a temporary VM per invocation. The latter rejects pointers anywhere in its public signature. `vm.function()` and typed host callbacks exchange pointers as `AgRef` and `NULL` as `None`, including inside aggregate values. Each reference must belong to the same live VM and match the declared target type.
 
@@ -357,36 +357,40 @@ the size of the entire array. Inside `sum` above, `sizeof(values)` is the size
 of a pointer. `sizeof(int[2][3])` equals `6 * sizeof(int)`.
 
 The VM defines logical byte sizes independently of Python object sizes.
-`bool` takes one byte. `int`, pointers and string handles take eight bytes.
+`bool` and `char` take one byte each. `int` and pointers take eight bytes.
 A structure sums its field sizes without padding, with a minimum of one byte.
 These sizes do not affect the execution and allocation budgets.
 
 ## Strings
 
-String literals use double quotes and may contain Unicode text:
+`char` stores an unsigned byte. Single quotes denote an integer character
+constant, for example `'A'`, `'\0'`, `'\n'`, `'\x41'`, or `'\101'`. The constant
+must encode exactly one byte. Arithmetic promotes `char` to `int`. Storing an
+integer in a `char` keeps its low eight bits.
+
+Double quotes produce a read-only UTF-8 byte array with a trailing zero.
+Adjacent literals concatenate at compile time. A pointer to a literal lives
+until the VM closes. A local array initialized from the literal is writable.
 
 ```c
-str greeting = "Hello";
-str message = greeting + ", agent!";
-str lines = "first\nsecond";
-str quoted = "Say \"hello\"";
+int main() {
+    char greeting[] = "Hello";
+    char *expected = "hello";
+    greeting[0] = 'h';
+    if (strcmp(greeting, expected) != 0) { return 1; }
+    return strlen(greeting);
+}
 ```
 
-Supported escape sequences are:
+`sizeof(greeting)` is 6 and `strlen(greeting)` is 5. For `char text[] = "你好"`,
+the values are 7 and 6. A larger declared bound adds zero padding. A bound
+matching just the payload, as in `char raw[3] = "abc"`, leaves no terminator.
+String functions reject an unterminated buffer. `==` compares addresses after
+array decay. Use `strcmp` for contents. `+` with an integer offsets a pointer.
 
-| Escape | Meaning |
-| --- | --- |
-| `\\` | Backslash |
-| `\"` | Double quote |
-| `\n` | Newline |
-| `\r` | Carriage return |
-| `\t` | Tab |
-
-Other escape sequences and raw line breaks inside a string literal are errors. Unicode characters can be written directly; Unicode escape syntax is not supported.
-
-Use `+` to concatenate two strings. Other types are not automatically formatted as strings. Strings support `==` and `!=`, comparing the exact Unicode sequence without normalization or case folding. Strings do not support ordering comparisons, indexing, slicing, interpolation, or in-place modification.
-
-`str_len` returns the number of UTF-8 bytes, not the number of displayed characters or Unicode scalar values.
+Escapes include `\\`, `\'`, `\"`, `\?`, `\a`, `\b`, `\f`, `\n`, `\r`, `\t`,
+`\v`, up to three octal digits, and `\x` followed by hexadecimal digits.
+Numeric escapes must fit in one byte. Raw line breaks in literals are invalid.
 
 ## Expressions and operators
 
@@ -401,7 +405,7 @@ The following table lists operators from highest to lowest precedence:
 | Postfix | `f(...)`, `.field`, `->field`, `[index]` | Function call, field access, pointer field access, array indexing |
 | Unary | `sizeof`, `!`, `-`, `&`, `*` | Size, Boolean negation, integer negation, address of a mutable location, pointer dereference |
 | Multiplicative | `*`, `/`, `%` | Two `int` values |
-| Additive | `+`, `-` | Integer arithmetic, string concatenation, pointer offsets and differences |
+| Additive | `+`, `-` | Integer arithmetic, pointer offsets and differences |
 | Ordering | `<`, `<=`, `>`, `>=` | Two `int` values |
 | Equality | `==`, `!=` | Matching comparable types |
 | Logical AND | `&&` | Two `bool` values |
@@ -424,7 +428,7 @@ Division or remainder by zero is a runtime error. Both `-9223372036854775808 / -
 
 ### Equality
 
-`int`, `bool`, and `str` support equality with values of exactly the same type. Pointers support equality with pointers of the same type or with `NULL`. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
+Integers and characters compare numerically. Booleans compare with booleans. Pointers support equality with pointers of the same type or with `NULL`. A structure supports equality only if all its fields support equality; fields are compared by value. A structure containing an array, directly or through another structure, does not support equality. Arrays never support equality.
 
 ### Short-circuit conditions
 
@@ -472,17 +476,18 @@ int count_to(int limit) {
 
 ## Built-in functions
 
-The string length function counts UTF-8 bytes.
+Both functions scan bytes up to the first zero within the accessible buffer.
 
 | Call | Result |
 | --- | --- |
-| `str_len(text)` | UTF-8 byte length of a `str`, as `int` |
+| `strlen(text)` | Byte count before the first zero |
+| `strcmp(a, b)` | Negative, zero, or positive according to unsigned byte ordering |
 
 ```c
 int main() {
-    str title = "agent";
+    char title[] = "agent";
     bool flags[] = {true, false};
-    return str_len(title) + sizeof(flags) / sizeof(flags[0]);
+    return strlen(title) + sizeof(flags) / sizeof(flags[0]);
 }
 ```
 
@@ -502,7 +507,7 @@ Host function arguments and returned values must match their published types. An
 
 The host controls execution-work and memory budgets, maximum call depth, and maximum string and array lengths. Language code cannot disable or increase those limits. Built-in operations, aggregate processing, and host interactions are subject to host resource policies as well as ordinary statements; a small source expression does not imply unbounded work is allowed.
 
-Exceeding a limit terminates the current execution with a resource error. Programs should keep recursion shallow and avoid uncontrolled loops or repeated growth through string concatenation.
+Exceeding a limit terminates the current execution with a resource error. Programs should keep recursion shallow and avoid uncontrolled loops or large temporary buffers.
 
 ### Diagnosing errors
 
@@ -536,10 +541,10 @@ The following features are not supported:
 
 - Classes, methods, inheritance, interfaces, or operator overloading.
 - Variable-length arrays, raw addresses, `void *`, or function pointers.
-- Floating-point numbers, character values, tuples, enums, or union types.
+- Floating-point numbers, tuples, enums, or union types.
 - User-defined generics, function overloading, function values, or anonymous functions.
 - Global mutable state, source-file imports, packages, macros, or dynamic loading.
 - Exceptions, threads, asynchronous syntax, or unrestricted system access.
-- Implicit type conversions or bitwise operators.
+- Bitwise operators and casts.
 
 Keep reusable behavior in functions, represent related data with structures, and use mutable locals deliberately.

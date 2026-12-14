@@ -54,10 +54,10 @@ class HostModuleTests(unittest.TestCase):
 
     def test_host_failures_and_resource_limits(self):
         for callback, pattern in [(Mock(side_effect=ValueError("private")), "host function move failed"),
-                                  (Mock(return_value="x" * 1_000_001), "limit")]:
+                                  (Mock(return_value=256), "0..255")]:
             with self.subTest(pattern=pattern), self.assertRaisesRegex(AgError, pattern):
                 run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
-                    modules={"demo": self.module(callback, Type("str"))})
+                    modules={"demo": self.module(callback, Type("char"))})
 
     def test_void_and_array_arguments(self):
         def change(values):
@@ -116,7 +116,7 @@ class HostModuleTests(unittest.TestCase):
 
     def test_calls_are_bound_to_function_ids(self):
         source = '''import demo; int wrapped(Point p) { return move(p).x; }
-            int main() { return wrapped((Point){ .x = 8 }) + str_len("a"); }'''
+            int main() { return wrapped((Point){ .x = 8 }) + strlen("a"); }'''
         parser = Parser(source, {"demo": self.module(lambda point: point)})
         structs, funcs = parser.program()
         Checker(structs, funcs).check()
@@ -124,7 +124,7 @@ class HostModuleTests(unittest.TestCase):
         wrapped_call = main_return.children[0]
         length_call = main_return.children[1]
         self.assertEqual(wrapped_call.function_id, funcs["wrapped"].id)
-        self.assertEqual(length_call.function_id, funcs["str_len"].id)
+        self.assertEqual(length_call.function_id, funcs["strlen"].id)
         host_call = funcs["wrapped"].body.children[0].children[0].children[0]
         self.assertEqual(host_call.function_id, funcs["move"].id)
         self.assertEqual(len({function.id for function in funcs.values()}), len(funcs))

@@ -70,9 +70,9 @@ class InterpreterTests(unittest.TestCase):
             int main() {
                 int *empty = NULL;
                 int values[] = {10, 20,};
-                str text = "中" + "\\n";
+                char text[] = "中" "\\n";
                 if (empty != NULL && empty[0] == 0) { return 99; }
-                if (true || 1 / 0 == 0) { return values[1] + str_len(text); }
+                if (true || 1 / 0 == 0) { return values[1] + strlen(text); }
                 return 0;
             }
         '''), 24)
@@ -138,7 +138,7 @@ class InterpreterTests(unittest.TestCase):
     def test_limits(self):
         for program in ['int main() { return main(); }',
                         'int main() { while (true) {} return 0; }',
-                        'int main() { str s = "a"; while (true) { s = s + s; } return 0; }']:
+                        'int main() { char text[1000000]; return 0; }']:
             with self.subTest(program=program), self.assertRaisesRegex(AgError, 'limit'):
                 run(program)
 

@@ -80,18 +80,25 @@ def create_chat_client(api_key: str, *, base_url: str = "https://api.deepseek.co
 def create_llm_module(api_key: str, **options) -> HostModule:
     chat = create_chat_client(api_key, **options)
 
-    def llm_chat(config, messages, count):
+    text = Type("Pointer", Type("char"))
+
+    def llm_chat(config, messages, count, answer):
         if config is None or messages is None or not 0 < count <= len(messages):
             raise AgError("llm_chat requires config and a valid message count")
-        return chat(config.read(), [messages[i] for i in range(count)])
+        if answer is None: raise AgError("llm_chat needs an output buffer")
+        settings = config.read()
+        settings["model"] = settings["model"].read_cstr()
+        payload = [{k: v.read_cstr() for k, v in messages[i].items()} for i in range(count)]
+        answer.write_cstr(chat(settings, payload))
 
     return HostModule(
         structs={
-            "LLMConfig": {"model": Type("str"), "max_tokens": Type("int")},
-            "LLMMessage": {"role": Type("str"), "content": Type("str")},
+            "LLMConfig": {"model": text, "max_tokens": Type("int")},
+            "LLMMessage": {"role": text, "content": text},
         },
         functions={"llm_chat": HostFunction(
-            (Type("Pointer", Type("LLMConfig")), Type("Pointer", Type("LLMMessage")), Type("int")), Type("str"), llm_chat,
+            (Type("Pointer", Type("LLMConfig")), Type("Pointer", Type("LLMMessage")), Type("int"), text),
+            Type("void"), llm_chat,
         )},
     )
 

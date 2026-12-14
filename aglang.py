@@ -30,7 +30,7 @@ class AgError(Exception):
 @dataclass
 class Token:
     kind: str
-    value: str
+    value: str | bytes
     line: int
     col: int
 
@@ -67,25 +67,42 @@ def lex(source: str) -> list[Token]:
             i += 2; col += 2
             continue
         ln, cl = line, col
-        if c == '"':
-            # 处理字符串
-            i += 1; col += 1; chars = []
-            while i < len(source) and source[i] != '"':
+        if c in ('"', "'"):
+            quote = c
+            i += 1; col += 1
+            data = bytearray()
+            while i < len(source) and source[i] != quote:
                 ch = source[i]
-                if ch in "\r\n": raise AgError(f"{ln}:{cl}: line break in string")  # 字符串行内未闭合
+                if ch in "\r\n": raise AgError(f"{ln}:{cl}: line break in literal")
                 if ch == "\\":
-                    # 处理转义
                     i += 1; col += 1
                     if i == len(source): break
                     esc = source[i]
-                    table = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
-                    if esc not in table: raise AgError(f"{line}:{col}: invalid escape \\{esc}")
-                    chars.append(table[esc])
-                else: chars.append(ch)
+                    escapes = {"\\": 92, '"': 34, "'": 39, "n": 10, "r": 13, "t": 9,
+                               "a": 7, "b": 8, "f": 12, "v": 11, "?": 63}
+                    if esc in escapes:
+                        data.append(escapes[esc])
+                    elif esc == "x" or esc in "01234567":
+                        digits = "0123456789abcdefABCDEF" if esc == "x" else "01234567"
+                        start = i + (esc == "x")
+                        end = start
+                        value = 0
+                        while end < len(source) and source[end] in digits and (esc == "x" or end-start < 3):
+                            value = value * (16 if esc == "x" else 8) + int(source[end], 16)
+                            if value > 255: raise AgError(f"{ln}:{cl}: escape exceeds one byte")
+                            end += 1
+                        if end == start: raise AgError(f"{ln}:{cl}: missing hexadecimal digits")
+                        data.append(value)
+                        col += end-i-1; i = end-1
+                    else: raise AgError(f"{line}:{col}: invalid escape \\{esc}")
+                else:
+                    data.extend(ch.encode("utf-8"))
                 i += 1; col += 1
-            if i == len(source): raise AgError(f"{ln}:{cl}: unterminated string")
+            if i == len(source): raise AgError(f"{ln}:{cl}: unterminated literal")
             i += 1; col += 1
-            tokens.append(Token("str", "".join(chars), ln, cl)); continue
+            if quote == "'" and len(data) != 1: raise AgError(f"{ln}:{cl}: expected one byte")
+            tokens.append(Token("character" if quote == "'" else "string", bytes(data), ln, cl))
+            continue
         if c.isascii() and (c.isalpha() or c == "_"):
             # 处理标识符和关键字
             j = i
@@ -159,7 +176,7 @@ class Function:
 
 class Parser:
     def __init__(self, source: str, modules=None):
-        self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "str", "void"}
+        self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "char", "void"}
         self.modules = modules or {}; self.imported_modules = set()
     @property
     def t(self): return self.ts[self.i]
@@ -173,7 +190,7 @@ class Parser:
         return None
     def name(self):
         t = self.take("id")
-        if t.value in {"int", "bool", "str", "void", "Array", "Pointer", "Null", "str_len"}:
+        if t.value in {"int", "bool", "char", "void", "Array", "Pointer", "Null", "strlen", "strcmp"}:
             raise AgError(f"{t.line}:{t.col}: reserved name {t.value}")
         return t.value
     def is_type_start(self):
@@ -205,9 +222,10 @@ class Parser:
         return ty
     def program(self):
         structs = {}
+        text = Type("Pointer", Type("char"))
         funcs = {
-            "str_len": Function(0, "str_len", Type("int"), ((Type("str"), "value"),),
-                                implementation=lambda value: len(value.encode("utf-8")), builtin=True),
+            "strlen": Function(0, "strlen", Type("int"), ((text, "s"),), builtin=True),
+            "strcmp": Function(1, "strcmp", Type("int"), ((text, "a"), (text, "b")), builtin=True),
         }
         while self.t.kind != "eof":
             if self.accept("import"):
@@ -264,8 +282,8 @@ class Parser:
     def export_name(name):
         if not name.isascii() or not name.isidentifier() or name in {
             "import", "struct", "const", "if", "else", "while", "for",
-            "break", "continue", "return", "true", "false", "int", "bool", "str", "void",
-            "Array", "Pointer", "Null", "NULL", "alloc", "free", "sizeof", "str_len", "main"
+            "break", "continue", "return", "true", "false", "int", "bool", "char", "void",
+            "Array", "Pointer", "Null", "NULL", "alloc", "free", "sizeof", "strlen", "strcmp", "main"
         }: raise AgError(f"invalid host export name {name}")
     def block(self):
         start = self.take("{"); out = []
@@ -283,9 +301,13 @@ class Parser:
         else:
             raise AgError(f"{self.t.line}:{self.t.col}: declarations require an initializer")
         if typ.name == "Array" and typ.length is None:
-            if initializer.op != "list" or not initializer.children:
+            if initializer.op == "string" and typ.element == Type("char"):
+                length = len(initializer.value)
+            elif initializer.op == "list" and initializer.children:
+                length = len(initializer.children)
+            else:
                 raise AgError("cannot infer array length without a nonempty initializer")
-            typ = Type("Array", typ.element, len(initializer.children))
+            typ = Type("Array", typ.element, length)
         return Stmt("decl", (name, typ, mutable), [initializer], t.line)
     def simple_statement(self, semicolon=True):
         if self.t.kind == "const" or self.is_type_start():
@@ -385,7 +407,11 @@ class Parser:
             digits = t.value.lstrip("0") or "0"
             if len(digits)>19 or len(digits)==19 and digits>"9223372036854775807": raise AgError(f"{t.line}:{t.col}: integer literal out of range")
             e = Expr("literal", int(digits), line=t.line)
-        elif t.kind == "str": e = Expr("literal", t.value, line=t.line)
+        elif t.kind == "character": e = Expr("literal", t.value[0], line=t.line)
+        elif t.kind == "string":
+            parts = [t.value]
+            while self.t.kind == "string": parts.append(self.take().value)
+            e = Expr("string", b"".join(parts) + b"\0", line=t.line)
         elif t.kind in ("true", "false"): e = Expr("literal", t.kind == "true", line=t.line)
         elif t.kind == "id":
             e = Expr("name", t.value, line=t.line)
@@ -495,7 +521,6 @@ class Interpreter:
     def size(self, value):
         # Count owned slots and UTF-8 bytes, never follow pointer edges.
         self.tick(1)
-        if isinstance(value, str): return 1 + len(value.encode("utf-8"))
         if isinstance(value, tuple): return 1 + sum(self.size(v) for v in value[1].values())
         if isinstance(value, list): return 1 + sum(self.size(v) for v in value)
         return 1
@@ -506,7 +531,7 @@ class Interpreter:
     def zero_value(self, ty):
         if ty.name == "int": return 0
         if ty.name == "bool": return False
-        if ty.name == "str": return ""
+        if ty.name == "char": return 0
         if ty.name == "Array":
             self.allocate(ty.length)
             return [self.zero_value(ty.element) for _ in range(ty.length)]
@@ -522,14 +547,31 @@ class Interpreter:
         self.steps += size
         if size > 1_000_000 or self.allocated > 8_000_000 or self.steps > 1_000_000:
             raise AgError("resource limit exceeded: aggregate allocation or execution work")
+    def c_bytes(self, pointer):
+        if pointer is None: raise AgError("null string pointer")
+        data = bytearray()
+        for i in range(pointer.remaining()):
+            value = self.load(pointer.offset(i))
+            if value == 0: return bytes(data)
+            data.append(value)
+        raise AgError("unterminated character buffer")
+
+    def literal_location(self, data):
+        if data not in self.vm._literals:
+            self.allocate(len(data))
+            self.vm._literals[data] = self.vm._memory.create(data, "literal", len(data))
+        return Location(self.vm._literals[data])
+
     def call(self, function_id: int, args):
         if function_id not in self.functions: raise AgError(f"unbound function ID {function_id}")
         function = self.functions[function_id]
         name, rt, params, body = function.name, function.returns, function.params, function.body
         if len(args) != len(params): raise AgError(f"{name} expects {len(params)} arguments")
         if function.builtin:
-            if function.implementation is None: raise AgError(f"function {name} has no implementation")
-            return function.implementation(*args)
+            a = self.c_bytes(args[0])
+            if name == "strlen": return len(a)
+            b = self.c_bytes(args[1])
+            return (a > b) - (a < b)
         for (ty, _), value in zip(params, args): self.check_value(ty, value)
         if function.implementation is not None:
             try:
@@ -568,9 +610,13 @@ class Interpreter:
             raise AgError(f"line {e.line}: {exc}") from None
     def eval_inner(self,e,env):
         self.tick(e.line)
-        if e.op == "literal":
-            if isinstance(e.value,str): self.allocate(len(e.value.encode("utf-8")))
-            return e.value
+        if e.op == "literal": return e.value
+        if e.op == "string": return self.literal_location(e.value).cell.value
+        if e.op == "char_init":
+            data, length = e.value
+            self.allocate(length)
+            return list(data[:length]) + [0] * max(0, length - len(data))
+        if e.op == "narrow": return self.eval(e.children[0], env) & 255
         if e.op == "name":
             for scope in reversed(env):
                 if e.value in scope: return scope[e.value].value
@@ -618,7 +664,7 @@ class Interpreter:
         if e.op == "index":
             vals=self.eval(e.children[0],env); idx=self.eval(e.children[1],env)
             if not isinstance(idx,int) or isinstance(idx,bool): raise AgError("array index must be int")
-            if not isinstance(vals,list) or idx<0 or idx>=len(vals): raise AgError("array index out of range")
+            if not isinstance(vals,(list, bytes)) or idx<0 or idx>=len(vals): raise AgError("array index out of range")
             return vals[idx]
         if e.op == "call":
             if e.function_id is None: raise AgError("unbound function call")
@@ -651,9 +697,6 @@ class Interpreter:
             if isinstance(a, Location) and type(b) is int:
                 return a.offset(b if op == "+" else -b, arithmetic=True)
             if a is None or b is None: raise AgError("null pointer arithmetic")
-            if op=="+" and isinstance(a,str) and isinstance(b,str):
-                self.allocate(len(a.encode("utf-8"))+len(b.encode("utf-8")))
-                return a+b
             if not isinstance(a,int) or isinstance(a,bool) or not isinstance(b,int) or isinstance(b,bool): raise AgError(f"{op} expects int operands")
             if op=="+": return self.checked(a+b)
             if op=="-": return self.checked(a-b)
@@ -675,6 +718,7 @@ class Interpreter:
         return v
     def location(self, e, env):
         self.tick(e.line)
+        if e.op == "string": return self.literal_location(e.value)
         if e.op == "name":
             for scope in reversed(env):
                 if e.value in scope: return Location(scope[e.value])
@@ -708,6 +752,7 @@ class Interpreter:
     def load(self, location):
         return self.walk_location(location)[0]
     def store(self, location, value):
+        if location.cell.owner == "literal": raise AgError("cannot modify read-only string literal")
         old, parents = self.walk_location(location)
         cell = location.cell
         delta = self.size(value) - self.size(old) if cell.owner != "stack" else 0
@@ -726,14 +771,15 @@ class Interpreter:
         if delta: self.vm._memory.charge(cell, delta)
         if buffer: cell.value[location.path[0]] = value
         else: cell.value = value
-    def update_lvalue(self, target, op, env):
+    def update_lvalue(self, target, op, env, narrow):
         location = self.location(target, env)
         value = self.load(location)
         if isinstance(value, Location):
             self.store(location, value.offset(1 if op == "++" else -1, arithmetic=True))
             return
         if value is None: raise AgError("null pointer arithmetic")
-        self.store(location, self.checked(value + (1 if op == "++" else -1)))
+        result = self.checked(value + (1 if op == "++" else -1))
+        self.store(location, result & 255 if narrow else result)
     def exec_scope(self, s, env):
         env.append({})
         try: self.exec(s, env)
@@ -753,7 +799,7 @@ class Interpreter:
         elif s.op=="assign":
             value = self.eval(s.children[0], env)
             self.store(self.location(s.value, env), value)
-        elif s.op=="compound":
+        elif s.op in ("compound", "char_compound"):
             target, op = s.value
             location = self.location(target, env)
             left = self.load(location); right = self.eval(s.children[0], env)
@@ -763,9 +809,9 @@ class Interpreter:
             if left is None: raise AgError("null pointer arithmetic")
             arithmetic = {"+=":"+", "-=":"-", "*=":"*", "/=":"/", "%=":"%"}[op]
             result = self.eval_inner(Expr("binary", arithmetic, [Expr("literal", left), Expr("literal", right)], s.line), env)
-            self.store(location, result)
-        elif s.op=="update":
-            target, op = s.value; self.update_lvalue(target, op, env)
+            self.store(location, result & 255 if s.op == "char_compound" else result)
+        elif s.op in ("update", "char_update"):
+            target, op = s.value; self.update_lvalue(target, op, env, s.op == "char_update")
         elif s.op=="expr": self.eval(s.children[0],env)
         elif s.op=="return": raise Return(None if s.children[0] is None else self.eval(s.children[0],env))
         elif s.op=="if":
@@ -790,7 +836,7 @@ class Interpreter:
         elif s.op=="break": raise Break()
         elif s.op=="continue": raise Continue()
     def check_value(self,ty,v):
-        valid = {"int":lambda:isinstance(v,int) and not isinstance(v,bool),"bool":lambda:isinstance(v,bool),"str":lambda:isinstance(v,str)}
+        valid = {"int":lambda:isinstance(v,int) and not isinstance(v,bool),"bool":lambda:isinstance(v,bool),"char":lambda:type(v) is int and 0 <= v <= 255}
         if ty.name in valid and not valid[ty.name](): raise AgError(f"expected {ty}")
         if ty.name == "int": self.checked(v)
         if ty.name == "void" and v is not None: raise AgError("expected void")
@@ -838,12 +884,10 @@ class Interpreter:
             if len(value) != ty.length: raise AgError(f"{path}: expected {ty}")
             self.allocate(len(value))
             return [self.language_value(ty.element, item, f"{path}[{i}]") for i, item in enumerate(value)]
-        expected = {"int": int, "bool": bool, "str": str, "void": type(None)}
+        expected = {"int": int, "bool": bool, "char": int, "void": type(None)}
         if type(value) is expected.get(ty.name):
-            if ty.name == "str":
-                if len(value) > 1_000_000: raise AgError(f"{path}: string size limit exceeded")
-                try: self.allocate(len(value.encode("utf-8")))
-                except UnicodeError: raise AgError(f"{path}: expected valid UTF-8 text") from None
+            if ty.name == "char" and not 0 <= value <= 255:
+                raise AgError(f"{path}: char must be in 0..255")
             elif ty.name == "int" and not -(2**63) <= value < 2**63:
                 raise AgError(f"{path}: integer overflow")
             return value
@@ -897,7 +941,7 @@ class Checker:
                 raise AgError("expected a positive fixed array length")
         elif ty.length is not None: raise AgError("only arrays have a length")
         if ty.name == "void" and allow_void and ty.element is None: return
-        if ty.name not in ("int","bool","str", "Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
+        if ty.name not in ("int","bool","char", "Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
         if ty.name in ("Array", "Pointer"):
             if ty.element is None: raise AgError(f"invalid compound type {ty}")
             self.type_exists(ty.element)
@@ -913,7 +957,7 @@ class Checker:
             elif value_type.name in self.structs and value_type.name not in seen:
                 seen.add(value_type.name)
                 for field in self.structs[value_type.name].values(): visit(field)
-            elif value_type.name not in self.structs and value_type.name not in ("int", "bool", "str", "void"):
+            elif value_type.name not in self.structs and value_type.name not in ("int", "bool", "char", "void"):
                 raise AgError(f"type {value_type} cannot cross the Python boundary")
 
         visit(ty)
@@ -943,12 +987,15 @@ class Checker:
             self.same(target_type, self.expr_expected(s.children[0], target_type, env), s.line)
         elif s.op=="compound":
             target, op = s.value; target_type = self.lvalue(target, env, s.line)
+            if target_type.name == "char": s.op = "char_compound"
             if target_type.name != "Pointer" or op not in ("+=", "-="):
                 self.same(Type("int"), target_type, s.line)
             self.same(Type("int"), self.expr(s.children[0], env), s.line)
         elif s.op=="update":
             target, _ = s.value
-            if self.lvalue(target, env, s.line).name not in ("int", "Pointer"):
+            kind = self.lvalue(target, env, s.line).name
+            if kind == "char": s.op = "char_update"
+            elif kind not in ("int", "Pointer"):
                 raise AgError("update requires int or pointer")
         elif s.op=="expr": self.expr(s.children[0],env)
         elif s.op=="return":
@@ -982,6 +1029,7 @@ class Checker:
         elif s.op in ("break", "continue"):
             if self.loop_depth == 0: raise AgError(f"line {s.line}: {s.op} outside loop")
     def same(self,a,b,line):
+        if a.name == "int" and b.name == "char": return
         if a.name == "Pointer" and b.name == "Null": return
         if a!=b: raise AgError(f"line {line}: expected {a}, got {b}")
     def expr_expected(self, e, expected, env):
@@ -996,13 +1044,22 @@ class Checker:
                 raise AgError(f"line {e.line}: designated initializer requires a structure type")
             e.value = expected.name
         if expected.name == "Array":
+            if expected.element == Type("char") and e.op == "string":
+                if len(e.value) - 1 > expected.length: raise AgError("string initializer too long")
+                e.op, e.value = "char_init", (e.value, expected.length)
+                return expected
             if e.op != "list": raise AgError("array initialization requires braces")
             if len(e.children) > expected.length: raise AgError("too many array initializers")
             e.value = expected
             for item in e.children:
                 self.same(expected.element, self.expr_expected(item, expected.element, env), e.line)
             return expected
-        return self.converted(e, env) if expected.name == "Pointer" else self.expr(e, env)
+        actual = self.converted(e, env) if expected.name == "Pointer" else self.expr(e, env)
+        if expected.name == "char" and actual.name == "int":
+            child = Expr(e.op, e.value, e.children, e.line, e.function_id)
+            e.op, e.children, e.value = "narrow", [child], None
+            return expected
+        return actual
 
     def converted(self, e, env):
         ty = self.expr(e, env)
@@ -1018,13 +1075,14 @@ class Checker:
             if ty.name not in self.sizes:
                 self.sizes[ty.name] = sum(self.sizeof(t) for t in self.structs[ty.name].values()) or 1
             size = self.sizes[ty.name]
-        elif ty.name == "bool": size = 1
-        elif ty.name in ("Pointer", "str", "int", "Null"): size = 8
+        elif ty.name in ("bool", "char"): size = 1
+        elif ty.name in ("Pointer", "int", "Null"): size = 8
         else: raise AgError("sizeof requires a value type")
         if size >= 2**63: raise AgError("sizeof overflow")
         return size
 
     def lvalue(self, e, env, line, *, address=False):
+        if e.op == "string" and address: return self.expr(e, env)
         if e.op == "name":
             for scope in reversed(env):
                 if e.value in scope:
@@ -1053,6 +1111,8 @@ class Checker:
         raise AgError(f"line {line}: target must be a variable, field, array element, or pointer dereference")
     def expr(self,e,env):
         self.line = e.line
+        if e.op == "string": return Type("Array", Type("char"), len(e.value))
+        if e.op == "narrow": return Type("char")
         if e.op == "sizeof":
             ty = e.value or self.expr(e.children[0], env)
             if e.value: self.type_exists(ty)
@@ -1073,7 +1133,7 @@ class Checker:
             if ty.name not in ("Pointer", "Null"): raise AgError(f"line {e.line}: free requires a pointer")
             return Type("void")
         if e.op=="literal":
-            return Type("bool") if isinstance(e.value,bool) else Type("int") if isinstance(e.value,int) else Type("str")
+            return Type("bool") if isinstance(e.value,bool) else Type("int")
         if e.op=="name":
             for scope in reversed(env):
                 if e.value in scope: return scope[e.value][0]
@@ -1117,6 +1177,8 @@ class Checker:
         if e.op=="binary":
             op = e.value
             a, b = (self.converted(child, env) for child in e.children)
+            if a.name == "char": a = Type("int")
+            if b.name == "char": b = Type("int")
             if op in ("+", "-") and a.name == "Pointer" and b.name == "int": return a
             if op == "+" and a.name == "int" and b.name == "Pointer": return b
             if op in ("-", "<", "<=", ">", ">=") and a.name == b.name == "Pointer":
@@ -1128,12 +1190,11 @@ class Checker:
                 self.same(a,b,e.line)
                 if not self.comparable(a): raise AgError(f"line {e.line}: {a} does not support equality")
                 return Type("bool")
-            if op=="+" and a.name==b.name=="str": return Type("str")
             self.same(Type("int"),a,e.line); self.same(a,b,e.line)
             return Type("bool") if op in ("<","<=",">",">=") else Type("int")
         raise AgError(f"line {e.line}: unsupported expression {e.op}")
     def comparable(self,ty):
-        if ty.name in ("int","bool","str","Pointer","Null"): return True
+        if ty.name in ("int","bool","char","Pointer","Null"): return True
         return ty.name in self.structs and all(self.comparable(t) for t in self.structs[ty.name].values())
 
 
@@ -1203,6 +1264,24 @@ class AgRef:
         ctx = self._vm._context()
         ctx.store(loc, ctx.language_value(self.type, value, "AgRef.write"))
 
+    def read_cstr(self) -> str:
+        if self.type != Type("char"): raise AgError("expected char pointer")
+        data = self._vm._context().c_bytes(self._vm._location(self))
+        try: return data.decode("utf-8")
+        except UnicodeError: raise AgError("invalid UTF-8 in character buffer") from None
+
+    def write_cstr(self, text: str) -> int:
+        if self.type != Type("char"): raise AgError("expected char pointer")
+        if type(text) is not str or "\0" in text: raise AgError("expected text without embedded NUL")
+        if len(text) >= len(self): raise AgError("character buffer too small")
+        try: data = text.encode("utf-8")
+        except UnicodeError: raise AgError("invalid UTF-8 text") from None
+        if len(data) >= len(self): raise AgError("character buffer too small")
+        ctx = self._vm._context()
+        for i, byte in enumerate(data + b"\0"):
+            ctx.store(self._loc.offset(i), byte)
+        return len(data)
+
     def field(self, name):
         loc = self._vm._location(self)
         fields = self._vm.program._structs.get(self.type.name, {})
@@ -1232,6 +1311,7 @@ class VM:
             raise AgError("memory_limit must be a positive integer")
         self.program = program
         self._memory = Memory(memory_limit)
+        self._literals = {}
         self._functions = {f.id: f for f in program._funcs.values()}
         self._active = None
         self._closed = False
@@ -1252,6 +1332,7 @@ class VM:
     def close(self):
         if self._active is not None: raise AgError("cannot close an executing VM")
         self._memory.close()
+        self._literals.clear()
         self._closed = True
 
     def _context(self):

@@ -41,9 +41,16 @@ arguments exit with status 2.
 
 The implementation supports C-style declarations, arrays, structures, functions,
 lexical scopes, `if`/`while`/`for`, `break`/`continue`, compound assignments,
-typed pointers, checked 64-bit arithmetic, `sizeof`, and `str_len`. External host
+typed pointers, checked 64-bit arithmetic, `sizeof`, `strlen`, and `strcmp`. External host
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
+
+### Text
+
+`char` holds one unsigned byte. `char name[] = "agent"` creates a writable
+array. `char *name = "agent"` points to a read-only literal. Use `strlen`
+for the length in bytes and `strcmp(a, b) == 0` for equal contents. Python
+callbacks use [UTF-8 buffers](docs/python-api.md#utf-8-buffers) via `AgRef`.
 
 ### Arrays
 
@@ -181,7 +188,7 @@ with open("examples/llm/llm.ag", encoding="utf-8") as source:
 print(result)  # Number of UTF-8 bytes in the returned text.
 ```
 
-The example uses `deepseek-flash`. `llm_chat` returns the first choice's text;
+The example uses `deepseek-flash`. `llm_chat` writes the first choice into the caller's 8192-byte `char` buffer, including a trailing zero. An oversized answer raises `AgError`.
 HTTP failures, timeouts, malformed responses, and oversized responses raise
 `AgError`. Configure `timeout`, `max_response_bytes`, and `base_url` when
 creating the module. No request is sent unless the program imports `llm` and

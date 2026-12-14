@@ -29,6 +29,14 @@ class LLMTests(unittest.TestCase):
         return run(self.source, modules={"llm": create_llm_module("test-key", **kwargs)})
 
     @patch("examples.llm.aglang_llm.requests.post")
+    def test_output_buffer_checks_utf8_capacity(self, post):
+        post.return_value = self.response({"choices": [{"message": {"content": "你好"}}]})
+        self.assertEqual(self.execute(), 6)
+        post.return_value = self.response({"choices": [{"message": {"content": "x" * 8192}}]})
+        with self.assertRaisesRegex(AgError, "buffer too small"):
+            self.execute()
+
+    @patch("examples.llm.aglang_llm.requests.post")
     def test_request_contract_and_text_result(self, post):
         post.return_value = self.response({"choices": [{"message": {"content": "hello"}}]})
         self.assertEqual(self.execute(base_url="https://example.invalid/v1/", timeout=12), 5)
