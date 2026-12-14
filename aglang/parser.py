@@ -9,7 +9,7 @@ from .ast import Expr, Stmt
 from .checker import Checker
 from .errors import AgError
 from .lexer import KEYWORDS, lex
-from .numeric import ASSIGNMENTS, checked, real_value
+from .numeric import ALIASES, ASSIGNMENTS, NUMERIC, SPECIFIERS, checked, integer_literal, integer_type, real_value
 from .types import AgType
 
 
@@ -27,13 +27,13 @@ class Function:
 
 class Parser:
     def __init__(self, source: str, modules=None, libraries=None):
-        self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "char", "float", "double", "void"}
+        self.ts = lex(source); self.i = 0; self.known_types = SPECIFIERS | ALIASES.keys() | {"bool", "float", "double", "void"}
         self.modules = modules or {}; self.included_modules = set()
         self.libraries = libraries or {}
         self.included_libraries = set()
         self.library_stack = []
         self.source_size = len(source)
-        self.aliases = {}
+        self.aliases = {key: AgType(name) for key, name in ALIASES.items()}
         self.enums = {}
         self.prototypes = {}
         self.tags = set()
@@ -51,7 +51,7 @@ class Parser:
         return None
     def name(self):
         t = self.take("id")
-        if t.value in {"int", "bool", "char", "float", "double", "void", "Array", "Pointer", "Null", "strlen", "strcmp"}:
+        if t.value in SPECIFIERS or t.value in ALIASES or t.value in {"int", "bool", "char", "float", "double", "void", "Array", "Pointer", "Null", "strlen", "strcmp"}:
             raise AgError(f"{t.line}:{t.col}: reserved name {t.value}")
         return t.value
     def is_type_start(self):
@@ -86,6 +86,12 @@ class Parser:
 
     def base_type(self):
         const = self.qualifier()
+        if self.t.kind == "id" and self.t.value in SPECIFIERS:
+            parts = []
+            while self.t.kind == "id" and self.t.value in SPECIFIERS:
+                parts.append(self.take().value)
+                const = self.qualifier() or const
+            return AgType(integer_type(parts), const=const)
         tag = self.take().kind if self.t.kind in ("struct", "enum") else None
         token = self.take("id"); n = token.value
         if tag == "struct" and n not in self.tags: raise AgError(f"unknown struct {n}")
@@ -102,7 +108,7 @@ class Parser:
         structs = {}
         text = AgType("Pointer", AgType("char", const=True))
         funcs = {
-            "strlen": Function(0, "strlen", AgType("int"), ((text, "s"),), builtin=True),
+            "strlen": Function(0, "strlen", AgType("unsigned long"), ((text, "s"),), builtin=True),
             "strcmp": Function(1, "strcmp", AgType("int"), ((text, "a"), (text, "b")), builtin=True),
         }
         self.structs = structs
@@ -157,7 +163,7 @@ class Parser:
                         element = ty
                         while isinstance(element, AgType) and element.name in ("Array", "Pointer"):
                             element = element.element
-                        if not isinstance(element, AgType) or element.name not in self.known_types - {"void"}:
+                        if not isinstance(element, AgType) or element.name not in (self.known_types | NUMERIC) - {"void"}:
                             raise AgError(f"host structure {name} field {field} uses an undeclared type")
                     structs[name] = dict(fields); self.known_types.add(name); self.tags.add(name)
                 for name, function in self.modules[module].functions.items():
@@ -212,7 +218,7 @@ class Parser:
             while True:
                 key = self.name()
                 if key in self.enums or key in self.known_types: raise AgError(f"duplicate enumerator {key}")
-                if self.accept("="): value = Checker(self.structs, {}).constant(self.expr(self.ASSIGN), [])
+                if self.accept("="): value = checked(Checker(self.structs, {}).constant(self.expr(self.ASSIGN), []))
                 else: value = checked(value + 1)
                 self.enums[key] = value
                 if not self.accept(",") or self.t.kind == "}": break
@@ -253,7 +259,7 @@ class Parser:
 
     @staticmethod
     def export_name(name):
-        if not name.isascii() or not name.isidentifier() or name in KEYWORDS or name in {
+        if not name.isascii() or not name.isidentifier() or name in KEYWORDS or name in SPECIFIERS or name in ALIASES or name in {
             "struct", "const", "if", "else", "while", "for",
             "break", "continue", "return", "true", "false", "int", "bool", "char", "float", "double", "void",
             "Array", "Pointer", "Null", "NULL", "alloc", "free", "sizeof", "strlen", "strcmp", "main"
@@ -373,7 +379,7 @@ class Parser:
     def expr(self, minp=1):
         t = self.take()
         if t.kind == "-" and self.t.kind == "int" and self.t.value.lstrip("0") == "9223372036854775808":
-            self.take(); e = Expr("literal", -9223372036854775808, line=t.line)
+            self.take(); e = Expr("literal", -9223372036854775808, line=t.line, precision="long")
         elif t.kind in ("++", "--"):
             e = Expr("prefix", t.kind, [self.expr(self.PREFIX)], t.line)
         elif t.kind in ("!", "-", "+", "~"): e = Expr("unary", t.kind, [self.expr(self.PREFIX)], t.line)
@@ -404,12 +410,9 @@ class Parser:
         elif t.kind == "real":
             kind = "float" if t.value[-1] in "fF" else "double"
             e = Expr("literal", real_value(t.value.rstrip("fF"), kind), line=t.line, precision=kind)
-        elif t.kind == "int" and t.value.lower().startswith("0x"):
-            e = Expr("literal", checked(int(t.value, 16)), line=t.line)
         elif t.kind == "int":
-            digits = t.value.lstrip("0") or "0"
-            if len(digits)>19 or len(digits)==19 and digits>"9223372036854775807": raise AgError(f"{t.line}:{t.col}: integer literal out of range")
-            e = Expr("literal", int(digits), line=t.line)
+            value, kind = integer_literal(t.value)
+            e = Expr("literal", value, line=t.line, precision=kind)
         elif t.kind == "character": e = Expr("literal", t.value[0], line=t.line)
         elif t.kind == "string":
             parts = [t.value]

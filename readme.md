@@ -43,7 +43,7 @@ The implementation supports C-style declarations, arrays, structures, functions,
 `typedef`, enums, function prototypes, `float` and `double`, numeric casts,
 lexical scopes, `if`/`while`/`for`/`do`/`switch`, `break`/`continue`, assignment expressions,
 prefix and postfix updates, `?:`, comma expressions, bitwise operators,
-typed pointers, checked 64-bit arithmetic, `sizeof`, `strlen`, and `strcmp`. External host
+typed pointers, LP64 integers with checked signed arithmetic, `sizeof`, `strlen`, and `strcmp`. External host
 capabilities require explicit module registration and a matching `#include`. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 

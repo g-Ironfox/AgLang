@@ -23,7 +23,7 @@ class ArrayTests(unittest.TestCase):
                 int a[3];
                 return sizeof(*p) + sizeof(a[1 / 0]);
             }
-        '''), 16)
+        '''), 8)
 
     def test_multidimensional_parameter_aliases_row(self):
         self.assertEqual(run('''

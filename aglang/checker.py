@@ -5,7 +5,8 @@ from dataclasses import replace
 
 from .ast import Expr
 from .errors import AgError
-from .numeric import INTEGRAL, INTEGER_OPS, NUMERIC, REAL, arithmetic, convert_value, integer_unary
+from .numeric import (INTEGRAL, INTEGER_OPS, NUMERIC, REAL, WIDTH, arithmetic,
+                      common_type, convert_value, integer_unary, promote)
 from .types import AgType, writable
 
 
@@ -16,17 +17,20 @@ class Checker:
         self.visible_funcs, self.visible_structs = set(), set()
         self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.switch_depth = 0; self.sizes = {}
     def constant(self, e, env):
-        self.line = e.line
-        if e.op == "cast" and e.value.name in INTEGRAL:
-            child = e.children[0]
-            value = child.value if child.op == "literal" else self.constant(child, env)
-            return int(convert_value(value, e.value.name))
-        if e.op == "sizeof": self.expr(e, env)
-        if e.op == "literal" and type(e.value) is int: return e.value
+        # Use the same promotions and checked operations as runtime expressions.
+        ty = self.expr(e, env)
+        if ty.name not in INTEGRAL or ty.name == "bool":
+            raise AgError("expected an integer constant expression")
+        return self.fold(e)
+
+    def fold(self, e):
+        if e.op == "literal": return e.value
+        if e.op in ("cast", "convert") and e.value.name in NUMERIC:
+            return convert_value(self.fold(e.children[0]), e.value.name)
         if e.op == "unary" and e.value in ("+", "-", "~"):
-            return integer_unary(e.value, self.constant(e.children[0], env))
+            return integer_unary(e.value, self.fold(e.children[0]), e.precision)
         if e.op == "binary" and e.value in INTEGER_OPS:
-            return arithmetic(e.value, *(self.constant(x, env) for x in e.children))
+            return arithmetic(e.value, self.fold(e.children[0]), self.fold(e.children[1]), e.precision)
         raise AgError("expected an integer constant expression")
 
     def resolve(self, ty, env, *, incomplete=False):
@@ -96,7 +100,7 @@ class Checker:
                 raise AgError("expected a positive fixed array length")
         elif ty.length is not None: raise AgError("only arrays have a length")
         if ty.name == "void" and allow_void and ty.element is None: return
-        if ty.name not in ("int","bool","char","float","double", "Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
+        if ty.name not in NUMERIC and ty.name not in ("Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
         if ty.name in ("Array", "Pointer"):
             if ty.element is None: raise AgError(f"invalid compound type {ty}")
             self.type_exists(ty.element)
@@ -112,7 +116,7 @@ class Checker:
             elif value_type.name in self.structs and value_type.name not in seen:
                 seen.add(value_type.name)
                 for field in self.structs[value_type.name].values(): visit(field)
-            elif value_type.name not in self.structs and value_type.name not in ("int", "bool", "char", "float", "double", "void"):
+            elif value_type.name not in self.structs and value_type.name not in NUMERIC and value_type.name != "void":
                 raise AgError(f"type {value_type} cannot cross the Python boundary")
 
         visit(ty)
@@ -146,11 +150,11 @@ class Checker:
         elif s.op == "decls":
             for decl in s.children: self.stmt(decl, env, rt)
         elif s.op == "switch":
-            self.integer_expr(s.children[0], env)
+            control = self.integer_expr(s.children[0], env)
             labels, body = {}, []
             env.append({}); self.switch_depth += 1
             for label, statements in s.value:
-                key = self.constant(label, env) if label is not None else None
+                key = convert_value(self.constant(label, env), control.name) if label is not None else None
                 if key in labels: raise AgError("duplicate case or default")
                 labels[key] = len(body)
                 for stmt in statements:
@@ -299,11 +303,10 @@ class Checker:
     def integer_expr(self, e, env):
         actual = self.expr(e, env)
         if actual.name not in INTEGRAL: raise AgError("expected integer expression")
-        return self.coerce(e, actual, AgType.int())
+        return self.coerce(e, actual, AgType(promote(actual.name)))
 
     def common_numeric(self, left, right, a, b):
-        kinds = {a.name, b.name}
-        ty = AgType("double" if "double" in kinds else "float" if "float" in kinds else "int")
+        ty = AgType(common_type(a.name, b.name))
         self.coerce(left, a, ty); self.coerce(right, b, ty)
         return ty
 
@@ -339,9 +342,9 @@ class Checker:
             if ty.name not in self.sizes:
                 self.sizes[ty.name] = sum(self.sizeof(t) for t in self.structs[ty.name].values()) or 1
             size = self.sizes[ty.name]
-        elif ty.name in ("bool", "char"): size = 1
+        elif ty.name in INTEGRAL: size = WIDTH[ty.name] // 8
         elif ty.name == "float": size = 4
-        elif ty.name in ("Pointer", "int", "Null", "double"): size = 8
+        elif ty.name in ("Pointer", "Null", "double"): size = 8
         else: raise AgError("sizeof requires a value type")
         if size >= 2**63: raise AgError("sizeof overflow")
         return size
@@ -390,7 +393,8 @@ class Checker:
         if e.op == "sizeof":
             ty = self.resolve(e.value, env) if e.value else self.expr(e.children[0], env)
             e.op, e.value, e.children = "literal", self.sizeof(ty), None
-            return AgType("int")
+            e.precision = "unsigned long"
+            return AgType(e.precision)
         if e.op == "decay": return AgType("Pointer", self.expr(e.children[0], env).element)
         if e.op == "null": return AgType("Null")
         if e.op == "address": return AgType("Pointer", self.lvalue(e.children[0], env, e.line, address=True))
@@ -465,9 +469,11 @@ class Checker:
                         if actual.name not in NUMERIC: raise AgError("expected numeric operand")
                         if e.value not in ("+=", "-=", "*=", "/=") and (target.name in REAL or actual.name in REAL):
                             raise AgError("expected integer operands")
-                        if target.name in REAL or actual.name in REAL:
-                            e.precision = "double" if "double" in (target.name, actual.name) else "float"
-                        if actual.name in ("bool", "char"): self.coerce(rhs, actual, AgType.int())
+                        shift = e.value in ("<<=", ">>=")
+                        e.precision = promote(target.name) if shift else common_type(target.name, actual.name)
+                        self.coerce(rhs, actual, AgType(promote(actual.name) if shift else e.precision))
+                    else:
+                        e.precision = promote(target.name)
                     e.numeric_target = target.name
             return target
         if e.op == "comma":
@@ -488,7 +494,8 @@ class Checker:
             ty = self.expr(child, env)
             if ty.name in REAL and e.value != "~": return ty
             if ty.name not in INTEGRAL: raise AgError("invalid unary operand")
-            return self.coerce(child, ty, AgType.int())
+            e.precision = promote(ty.name)
+            return self.coerce(child, ty, AgType(e.precision))
         if e.op=="binary":
             op = e.value
             left, right = e.children
@@ -496,20 +503,25 @@ class Checker:
                 self.condition(left, env); self.condition(right, env); return AgType.bool()
             a, b = (self.converted(child, env) for child in e.children)
             if a.name in NUMERIC and b.name in NUMERIC:
+                if op in ("<<", ">>"):
+                    if a.name not in INTEGRAL or b.name not in INTEGRAL: raise AgError("expected integer operands")
+                    e.precision = promote(a.name)
+                    self.coerce(right, b, AgType(promote(b.name)))
+                    return self.coerce(left, a, AgType(e.precision))
                 ty = self.common_numeric(left, right, a, b)
                 if op in ("==", "!=", "<", "<=", ">", ">="): return AgType.bool()
                 if ty.name in REAL:
                     if op not in ("+", "-", "*", "/"): raise AgError("expected integer operands")
-                    e.precision = ty.name
+                e.precision = ty.name
                 return ty
-            if a.name in INTEGRAL: a = self.coerce(left, a, AgType.int())
-            if b.name in INTEGRAL: b = self.coerce(right, b, AgType.int())
-            if op in ("+", "-") and a.name == "Pointer" and b.name == "int": return a
-            if op == "+" and a.name == "int" and b.name == "Pointer": return b
+            if a.name in INTEGRAL: a = self.coerce(left, a, AgType(promote(a.name)))
+            if b.name in INTEGRAL: b = self.coerce(right, b, AgType(promote(b.name)))
+            if op in ("+", "-") and a.name == "Pointer" and b.name in INTEGRAL: return a
+            if op == "+" and a.name in INTEGRAL and b.name == "Pointer": return b
             if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             if op in ("-", "<", "<=", ">", ">=") and a.name == b.name == "Pointer":
                 self.same(a, b, e.line)
-                return AgType("int" if op == "-" else "bool")
+                return AgType("long" if op == "-" else "bool")
             if op in ("==","!="):
                 if a.name == "Null": a, b = b, a
                 self.same(a,b,e.line)

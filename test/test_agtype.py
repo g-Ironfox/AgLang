@@ -25,7 +25,7 @@ class AgTypeTests(unittest.TestCase):
             ('const Observation *', AgType.pointer(AgType.struct('Observation', const=True))),
             ('int *[4]', AgType.array(AgType.pointer(integer), 4)),
             ('const int (*)[2 + 2]', AgType.pointer(AgType.array(AgType.int(const=True), 4))),
-            ('int[sizeof(int)][1 << 2]', AgType.array(AgType.array(integer, 4), 8)),
+            ('int[sizeof(int)][1 << 2]', AgType.array(AgType.array(integer, 4), 4)),
         ]:
             with self.subTest(source=source):
                 self.assertEqual(AgType.parse(source), expected)

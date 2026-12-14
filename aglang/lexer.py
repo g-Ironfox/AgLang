@@ -17,7 +17,10 @@ class Token:
 
 
 KEYWORDS = {"typedef", "enum", "switch", "case", "default", "do"}
-NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fF]?|[0-9]+[eE][+-]?[0-9]+[fF]?|[0-9]+")
+NUMBER = re.compile(
+    r"(?P<real>(?:(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)[fF]?)"
+    r"|(?P<int>(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*)"
+)
 
 INCLUDE = re.compile(r'#[ \t]*include[ \t]*(?:<([A-Za-z_][A-Za-z_0-9]*)\.h>|"([A-Za-z_][A-Za-z_0-9]*)\.h")')
 
@@ -109,7 +112,7 @@ def lex(source: str) -> list[Token]:
             } else "id", word, ln, cl)); continue
         if number := NUMBER.match(source, i):
             text = number[0]
-            kind = "int" if text.isdigit() or text.lower().startswith("0x") else "real"
+            kind = number.lastgroup
             tokens.append(Token(kind, text, ln, cl))
             i = number.end(); col += len(text); continue
         if source[i:i+3] in ("<<=", ">>="):

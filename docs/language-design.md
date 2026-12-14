@@ -120,7 +120,10 @@ Variable declarations, assignments, function-call statements, returns, and struc
 
 | Type | Values |
 | --- | --- |
-| `int` | Signed 64-bit integers |
+| `signed char`, `unsigned char` | 8-bit integers; plain `char` is a distinct unsigned byte |
+| `short`, `unsigned short` | 16-bit integers |
+| `int`, `unsigned int` | 32-bit integers |
+| `long`, `long long` and their unsigned variants | 64-bit integers with distinct ranks |
 | `bool` | `true` or `false` |
 | `char` | Unsigned byte from 0 to 255 |
 | `T a[N]` | An array of `N` elements of type `T` |
@@ -130,7 +133,7 @@ Variable declarations, assignments, function-call statements, returns, and struc
 `void` marks a function that returns no value. It is not a value type and cannot be used for variables, parameters, fields, or array elements.
 
 Numeric assignments, parameters and returns convert to the destination type.
-Arithmetic promotes `char` and `bool` to `int`, then uses `double` if present,
+Arithmetic promotes integers narrower than `int` to `int`, then uses `double` if present,
 otherwise `float` if present. Conditions accept numbers and pointers; zero and
 `NULL` are false. Casts such as `(int)x` truncate toward zero. `(void)expr`
 discards a result. Casts cannot reinterpret memory or discard `const`.
@@ -148,9 +151,17 @@ int samples[] = {2, 4, 6};
 
 ### Integers
 
-The `int` range is -9223372036854775808 through 9223372036854775807, inclusive. Integer literals are decimal or hexadecimal (`0xFF`).
+AgLang uses a fixed LP64 model, including on Windows. `int` ranges from
+-2147483648 to 2147483647. `int8_t` through `int64_t` alias `signed char`,
+`short`, `int` and `long`; `uintN_t` uses their unsigned counterparts.
+`sizeof` and `strlen` yield `size_t` (`unsigned long`); pointer differences
+use `ptrdiff_t` (`long`). These aliases are available without headers.
 
-The minus sign is a unary operator. The direct spelling `-9223372036854775808` is accepted for the minimum integer; its positive magnitude is not a valid standalone `int` literal. Other out-of-range integer literals are compile-time errors.
+Integer literals accept decimal, octal (`077`) and hexadecimal (`0xff`)
+notation and `U`, `L`, `LL` suffixes in either order. Unsuffixed decimal
+literals select the first fitting signed rank from `int` upward. Octal and
+hexadecimal also consider the unsigned variant at each rank. The direct
+spelling `-9223372036854775808` is accepted as the minimum `long`.
 
 ### Value semantics
 
@@ -414,7 +425,7 @@ the size of the entire array. Inside `sum` above, `sizeof(values)` is the size
 of a pointer. `sizeof(int[2][3])` equals `6 * sizeof(int)`.
 
 The VM defines logical byte sizes independently of Python object sizes.
-`bool` and `char` take one byte each. `float` takes four bytes. `double`, `int` and pointers take eight bytes.
+`bool` and `char` take one byte each. `int` and `float` take four bytes. `double`, `long`, `long long` and pointers take eight bytes.
 A structure sums its field sizes without padding, with a minimum of one byte.
 These sizes do not affect the execution and allocation budgets.
 
@@ -489,7 +500,7 @@ The following table lists operators from highest to lowest precedence:
 | Unary | `sizeof`, `!`, `+`, `-`, `~`, `&`, `*`, `++`, `--` | Size, negation, sign, complement, address, dereference and prefix updates |
 | Multiplicative | `*`, `/`, `%` | Numeric operands (integer only for `%`) |
 | Additive | `+`, `-` | Integer arithmetic, pointer offsets and differences |
-| Shift | `<<`, `>>` | Integer and a shift count from 0 to 63 |
+| Shift | `<<`, `>>` | Count below the promoted left operand width |
 | Ordering | `<`, `<=`, `>`, `>=` | Numeric operands (integer only for `%`) |
 | Equality | `==`, `!=` | Matching comparable types |
 | Bitwise AND | `&` | Integers |
@@ -505,7 +516,13 @@ Prefix, conditional and assignment operators associate right to left. Other bina
 
 ### Checked arithmetic
 
-Left shift checks for signed 64-bit overflow. Right shift preserves the sign. Integer arithmetic never silently wraps. Addition, subtraction, multiplication, and unary negation fail at runtime if the result is outside the `int` range.
+Signed overflow and out-of-range conversions to signed integers raise errors.
+Unsigned arithmetic and integer conversions to unsigned types wrap modulo
+2 raised to the target bit width. Mixed integer operations use the higher rank;
+when signs differ, a higher-ranked signed type wins only if it represents the
+entire unsigned range. Otherwise the result type is unsigned. Shifts promote
+each operand independently. Negative counts or counts at least as large as
+the promoted left width fail. Signed right shifts preserve the sign.
 
 Integer division truncates toward zero. Remainder follows that division rule:
 

@@ -148,8 +148,10 @@ class HostModuleTests(unittest.TestCase):
         structs, funcs = parser.program()
         Checker(structs, funcs).check()
         main_return = funcs["main"].body.children[0].children[0]
-        wrapped_call = main_return.children[0]
-        length_call = main_return.children[1]
+        def unwrap(node):
+            while node.op == "convert": node = node.children[0]
+            return node
+        wrapped_call, length_call = map(unwrap, unwrap(main_return).children)
         self.assertEqual(wrapped_call.function_id, funcs["wrapped"].id)
         self.assertEqual(length_call.function_id, funcs["strlen"].id)
         host_call = funcs["wrapped"].body.children[0].children[0].children[0]

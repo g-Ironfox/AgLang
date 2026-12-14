@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 
 from .ast import Expr
 from .errors import AgError
+from .numeric import ALIASES, SIGNED, UNSIGNED
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,17 @@ class AgType:
     element: AgType | None = None
     length: builtins.int | Expr | None = None
     const: builtins.bool = False
+
+    def __post_init__(self):
+        if self.name in ALIASES: object.__setattr__(self, "name", ALIASES[self.name])
+
+    @classmethod
+    def integer(cls, bits: builtins.int, *, signed=True, const=False) -> AgType:
+        """Construct a fixed-width integer; int64_t is long on AgLang LP64."""
+        widths = (8, 16, 32, 64)
+        if type(bits) is not int or bits not in widths or type(signed) is not bool:
+            raise AgError("expected 8, 16, 32 or 64 bits and a boolean signed flag")
+        return cls((SIGNED if signed else UNSIGNED)[widths.index(bits)], const=const)
 
     @classmethod
     def int(cls, *, const=False) -> AgType:

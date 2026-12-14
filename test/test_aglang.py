@@ -17,7 +17,7 @@ class InterpreterTests(unittest.TestCase):
     def test_arithmetic(self):
         for expression, expected in [("2 + 3 * 4", 14), ("-7 / 3", -2),
                                      ("-7 % 3", -1), ("7 % -3", 1),
-                                     ("-9223372036854775808", -(2**63))]:
+                                     ("-2147483648", -(2**31))]:
             with self.subTest(expression=expression):
                 self.assertEqual(run(f"int main() {{ return {expression}; }}"), expected)
 

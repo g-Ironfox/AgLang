@@ -107,7 +107,7 @@ class ExpressionTests(unittest.TestCase):
                 compile('int *f() { int x = 1; int *p = NULL; return ' + result + '; }')
 
     def test_runtime_errors(self):
-        for code in ('int i = 9223372036854775807; ++i;', 'int n = 1; n /= 0;',
+        for code in ('int i = 2147483647; ++i;', 'int n = 1; n /= 0;',
                      '1 << -1;', '1 >> 64;', '1 << 63;', 'int a[1]; int *p = a + 1; p++;'):
             with self.subTest(code=code), self.assertRaisesRegex(AgError, 'runtime error'):
                 run('int main() {' + code + 'return 0; }')

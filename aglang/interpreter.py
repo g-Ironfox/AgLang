@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .errors import AgError
 from .memory import Cell, Location
-from .numeric import INTEGER_OPS, REAL, arithmetic, checked, convert_value, integer_unary, real_value
+from .numeric import INTEGRAL, INTEGER_OPS, REAL, arithmetic, checked, convert_value, integer_unary, real_value
 from .vm import AgRef
 
 
@@ -26,9 +26,8 @@ class Interpreter:
         for cell in env.pop().values(): cell.release()
     def zero_value(self, ty):
         if ty.name in REAL: return 0.0
-        if ty.name == "int": return 0
         if ty.name == "bool": return False
-        if ty.name == "char": return 0
+        if ty.name in INTEGRAL: return 0
         if ty.name == "Array":
             self.allocate(ty.length)
             return [self.zero_value(ty.element) for _ in range(ty.length)]
@@ -102,9 +101,7 @@ class Interpreter:
         return None
     def eval(self,e,env):
         try:
-            value = self.eval_inner(e,env)
-            if e.op == "binary" and e.precision in REAL: return real_value(value, e.precision)
-            return value
+            return self.eval_inner(e,env)
         except AgError as exc:
             if str(exc).startswith("line "): raise
             raise AgError(f"line {e.line}: {exc}") from None
@@ -203,7 +200,7 @@ class Interpreter:
                 if not isinstance(v,bool): raise AgError("! expects bool")
                 return not v
             if type(v) is float: return -v if e.value == "-" else v
-            return integer_unary(e.value, v)
+            return integer_unary(e.value, v, e.precision)
         if e.op == "binary":
             a=self.eval(e.children[0],env); op=e.value
             if op=="&&":
@@ -225,7 +222,7 @@ class Interpreter:
             if isinstance(a, Location) and type(b) is int:
                 return a.offset(b if op == "+" else -b, arithmetic=True)
             if a is None or b is None: raise AgError("null pointer arithmetic")
-            if op in INTEGER_OPS: return arithmetic(op, a, b)
+            if op in INTEGER_OPS: return arithmetic(op, a, b, e.precision)
             return {"<":lambda:a<b,"<=":lambda:a<=b,">":lambda:a>b,">=":lambda:a>=b}[op]()
         raise AgError(f"unsupported expression {e.op}")
     @staticmethod
@@ -308,11 +305,8 @@ class Interpreter:
             if isinstance(old, Location):
                 value = old.offset(rhs if op == "+" else -rhs, arithmetic=True)
             else:
-                if e.precision in REAL:
-                    old = real_value(old, e.precision)
-                    rhs = real_value(rhs, e.precision)
-                value = arithmetic(op, old, rhs)
-                if e.precision in REAL: value = real_value(value, e.precision)
+                old = convert_value(old, e.precision)
+                value = arithmetic(op, old, rhs, e.precision)
                 value = convert_value(value, e.numeric_target)
         self.store(location, value)
         return old if e.op == "postfix" else value
@@ -375,10 +369,12 @@ class Interpreter:
         elif s.op=="break": raise Break()
         elif s.op=="continue": raise Continue()
     def check_value(self,ty,v):
-        valid = {"int":lambda:isinstance(v,int) and not isinstance(v,bool),"bool":lambda:isinstance(v,bool),"char":lambda:type(v) is int and 0 <= v <= 255}
         if ty.name in REAL and type(v) is not float: raise AgError(f"expected {ty}")
-        if ty.name in valid and not valid[ty.name](): raise AgError(f"expected {ty}")
-        if ty.name == "int": checked(v)
+        if ty.name == "bool":
+            if type(v) is not bool: raise AgError("expected bool")
+        elif ty.name in INTEGRAL:
+            if type(v) is not int: raise AgError(f"expected {ty}")
+            checked(v, ty.name)
         if ty.name == "void" and v is not None: raise AgError("expected void")
         if ty.name == "Pointer" and v is not None and not isinstance(v, Location): raise AgError(f"expected {ty}")
         if ty.name=="Array":
@@ -425,13 +421,11 @@ class Interpreter:
             self.allocate(len(value))
             return [self.language_value(ty.element, item, f"{path}[{i}]") for i, item in enumerate(value)]
         if ty.name in REAL and type(value) in (int, float): return real_value(value, ty.name)
-        expected = {"int": int, "bool": bool, "char": int, "void": type(None)}
-        if type(value) is expected.get(ty.name):
-            if ty.name == "char" and not 0 <= value <= 255:
-                raise AgError(f"{path}: char must be in 0..255")
-            elif ty.name == "int" and not -(2**63) <= value < 2**63:
-                raise AgError(f"{path}: integer overflow")
-            return value
+        if ty.name == "void" and value is None: return None
+        if ty.name == "bool" and type(value) is bool: return value
+        if ty.name in INTEGRAL and ty.name != "bool" and type(value) is int:
+            try: return checked(value, ty.name)
+            except AgError as exc: raise AgError(f"{path}: {exc}") from None
         raise AgError(f"{path}: expected {ty}")
 
 class Return(Exception):

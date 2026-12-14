@@ -137,9 +137,16 @@ three rows of four integers.
 
 ## Type mapping
 
+The fixed LP64 model uses 32-bit `int`. For previous 64-bit `int` interfaces,
+change both sides to `long` or `int64_t`. `AgType.integer(64)` denotes `long`,
+not `long long`. `AgType.integer(16, signed=False)` is `uint16_t`.
+`AgType.parse("const unsigned long long *")` preserves the exact C rank.
+Python integers must fit the target range at all VM and callback boundaries;
+only AgLang's own unsigned operations and conversions wrap.
+
 | AgLang | Python declaration | Python value |
 | --- | --- | --- |
-| `int` | `AgType.int()` | Signed 64-bit `int`, excluding `bool` |
+| `int` | `AgType.int()` | Signed 32-bit `int`, excluding `bool` |
 | `float` | `AgType.float()` | Finite Python float rounded to binary32 |
 | `double` | `AgType.double()` | Finite Python float (binary64) |
 | `bool` | `AgType.bool()` | `bool` |
