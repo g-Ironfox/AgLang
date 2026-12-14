@@ -69,10 +69,12 @@ entry boundary.
 
 An embedded module may omit `main`. Python can load it with
 `aglang.compile(source, modules=...)` and bind a named source function with
-`program.function(name)`. Both directions use dictionaries for structures and
-lists for arrays. Values are recursively copied and checked against the
-declared signatures, with no implicit conversions. Each call from Python
-starts with its own execution budget.
+`program.function(name)` for value-only signatures. To share pointers across
+calls, create a VM with `program.create_vm()` and bind `vm.function(name)`.
+Both directions map structures to dictionaries and arrays to lists. Copying
+an aggregate copies its pointer fields while preserving their targets. Each
+call from Python starts with its own execution budget. See the
+[Python embedding guide](python-api.md) for examples and ownership rules.
 
 ## Source code
 
@@ -90,7 +92,7 @@ The following names are reserved:
 import struct const if else while for break continue return true false int bool str void NULL alloc free
 ```
 
-Built-in function names `str_len` and `array_len` cannot be redeclared.
+The built-ins `str_len` and `array_len` and internal type names `List`, `Pointer`, and `Null` are reserved.
 
 ### Comments and punctuation
 
@@ -122,11 +124,12 @@ Variable declarations, assignments, function-call statements, returns, and struc
 | `bool` | `true` or `false` |
 | `str` | Immutable UTF-8 text |
 | `T[]` | A bounded ordered sequence of elements of type `T` |
+| `T *` | A typed address in this VM or `NULL` |
 | A structure name | A value containing the structure's declared fields |
 
 `void` marks a function that returns no value. It is not a value type and cannot be used for variables, parameters, fields, or array elements.
 
-Types must match exactly. There are no implicit conversions, null values, uninitialized values, or default field values. In particular, an integer is not a Boolean and cannot be used directly as a condition.
+Types must match exactly. Only pointers accept `NULL`. Local declarations require initializers and structure literals must provide every field. `alloc(T)` initializes the allocated storage recursively. In particular, an integer is not a Boolean and cannot be used directly as a condition.
 
 ```c
 int count = 3;
@@ -149,11 +152,35 @@ Assignments, arguments, and return values have value semantics. Updating a copy 
 
 Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write the target, and `p->field` as shorthand for `(*p).field`. A structure may refer to itself through a pointer field but cannot contain itself by value. `NULL` is the only null pointer literal, and pointers cannot be implicitly converted to integers or booleans.
 
-`&` accepts mutable locals, their fields, and locations reached through a valid pointer. Immutable bindings (including parameters) and array elements are not addressable. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
+`&` accepts mutable locals, their fields, and locations reached through a valid pointer. Immutable bindings (including parameters) and elements of array values are not addressable. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
 
 `alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, an empty string or array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
 
-Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Allocation is budgeted; any remaining heap objects are reclaimed when the current `run()` or Python-bound invocation ends. Neither direction of the Python bridge accepts pointers in a signature, even when nested in structures or arrays.
+Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Each VM owns its heap. `run()` and `program.function()` create a temporary VM per invocation. The latter rejects pointers anywhere in its public signature. `vm.function()` and typed host callbacks exchange pointers as `AgRef` and `NULL` as `None`, including inside aggregate values. Each reference must belong to the same live VM and match the declared target type.
+
+A Python allocation lives until `vm.free()` or VM shutdown. The optional `aglang_arena.Arena` helper tracks ordinary Python allocations and calls `vm.free()` on any still live at scope exit. AgLang can free only its own heap allocations. Exiting a VM releases all remaining allocations. Each invocation has a fresh execution budget and shares the VM's live storage budget. Errors do not roll back writes or automatically release persistent allocations.
+
+### Pointer lifetime example
+
+```c
+void increment(int *value) {
+    (*value)++;
+}
+
+int main() {
+    int *value = alloc(int);
+    int *alias = value;
+    increment(alias);
+    int result = *value;
+    free(value);
+    return result;
+}
+```
+
+The result is `1`. Both pointers address the same integer. After `free(value)`,
+reading `*alias` would fail. Comparing a pointer to `NULL` only checks for null,
+so a non-null pointer may still have expired. For a recursive structure, see
+[linked_list.ag](../examples/basics/linked_list.ag).
 
 ## Variables and scope
 
@@ -282,7 +309,7 @@ Structures use nominal typing: two different structure declarations are differen
 
 ## Arrays
 
-`T[]` contains elements of one declared type. `T` may be `int`, `bool`, `str`, or a previously declared structure type. Nested arrays such as `int[][]` are supported when their element types are valid.
+`T[]` contains elements of one declared type. `T` may be a primitive value type, a structure, or a pointer. Nested arrays such as `int[][]` are supported when their element types are valid.
 
 ```c
 int numbers[] = { 10, 20, 30 };
@@ -292,7 +319,13 @@ int empty[] = {};
 
 Array declarations use `[]`; fixed-size array declarations such as `int values[4]` are intentionally not supported. An empty `{}` is valid only when the declaration already supplies the element type.
 
-Read an element with an `int` index. Indices start at zero:
+An array parameter such as `int values[]` receives an array value. `array_len(values)`
+reads its length. A pointer parameter such as `int *values` receives a shared
+location. Pass a separate count for a buffer. `array_len` rejects pointers.
+`int *refs[]` is an array of pointers. For example, `refs[0] = &x` changes the
+first pointer in a mutable array, while `*refs[0] = 2` changes its target.
+
+Indices start at zero and have type `int`.
 
 ```c
 int sum(int values[]) {

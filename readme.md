@@ -13,6 +13,9 @@ AgLang aims to reduce the complexity of agent decision logic, making agent evolu
 
 ## Documentation
 
+- [中文说明](docs/readme/chinese.md)
+- [Python embedding guide](docs/python-api.md) covers function binding, typed callbacks, VM lifetimes, `AgRef`, and `Arena`.
+
 Read the [AgLang User Guide](docs/language-design.md) for syntax, types, functions, structures, arrays, and execution rules.
 
 ## Python interpreter
@@ -38,7 +41,7 @@ arguments exit with status 2.
 
 The implementation supports C-style declarations, arrays, structures, functions,
 lexical scopes, `if`/`while`/`for`, `break`/`continue`, compound assignments,
-checked 64-bit arithmetic, and length built-ins. External host
+typed pointers, checked 64-bit arithmetic, and length built-ins. External host
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
@@ -79,6 +82,46 @@ Binding can check the exact declared parameter and return types. Every Python
 call starts a fresh execution budget. Both directions use dictionaries for
 structures, lists for arrays, and `None` for `void` results. Fields and types
 must match exactly, and nested aggregates are copied rather than shared.
+
+### Sharing memory with Python
+
+Use `program.create_vm()` to keep allocations alive across calls. Run
+`python -m examples.memory.demo` for a [two-frame example](examples/memory/demo.py)
+where [AgLang](examples/memory/scores.ag) calls Python to edit a shared buffer.
+
+```python
+import aglang
+
+program = aglang.compile("void increment(int *p) { (*p)++; }")
+with program.create_vm() as vm:
+    increment = vm.function("increment")
+    value = vm.alloc("int")
+    value.write(41)
+    increment(value)
+    assert value.read() == 42
+assert not value.valid
+```
+
+- `vm.alloc(T, count=1)` zero-initializes storage. `vm.array(T, values)` copies
+  a nonempty Python list into a new buffer. Use `None` and count zero for empty
+  input. `T` accepts a type name or `Type` object.
+- `AgRef` supports `read()`, `write(value)`, `ref[i]`, `ref[i] = value`,
+  `len(ref)`, `offset(i)`, `field(name)`, `type`, and `valid`. Reads of
+  structures and arrays produce copies. Pointer fields remain references.
+- `vm.free(ref)` releases a Python allocation at its base. For scoped cleanup,
+  import `Arena` with `from aglang_arena import Arena` and use `with Arena(vm) as frame`.
+  On exit, the helper frees any `frame.alloc` and `frame.array` allocations still
+  live, including when an exception occurs. You can free them early with `vm.free`. AgLang `free`
+  releases only AgLang `alloc` objects. Closing the VM invalidates every reference.
+- Use `Type("Pointer", Type("int"))` to declare an `int *` host parameter or
+  return value. Both directions accept a live, correctly typed `AgRef` from the
+  current VM or `None` for `NULL`. A callback can borrow a local address only
+  while its scope is alive.
+- `program.function()` still requires a pointer-free public signature. It and
+  `run()` use a temporary VM per call. An explicit VM supports sequential calls,
+  resets execution work per call, and retains writes even if a call fails.
+  `create_vm(memory_limit=8_000_000)` limits live heap and host storage in
+  logical units. Each value costs one unit plus its contents or UTF-8 bytes.
 
 This reference implementation limits source size to 1,000,000 characters, call
 depth to 64, execution work to 1,000,000 units, individual aggregate allocation
@@ -153,8 +196,7 @@ Each `HostFunction` declares a tuple of parameter `Type` objects, a return
 are ordered: fields may reference primitives and previously declared structures.
 The callable receives structures as Python dictionaries and arrays as Python
 lists; return values use the same representation (`None` for `void`).
-Arguments and results are copied at the boundary, preserving AgLang value
-semantics. Host callbacks are trusted code, not isolated by the interpreter.
+Arguments and results are copied by value. Pointer values share their targets. Host callbacks are trusted code, not isolated by the interpreter.
 Their internal work and external effects require host-enforced budgets;
 `requests` timeouts bound network inactivity, not total execution time. No
 automatic retry or rollback is performed. The default CLI does not register
@@ -166,7 +208,7 @@ the LLM example.
 The [linked-list example](examples/basics/linked_list.ag) builds and frees a list
 using `Node *`, `->`, `alloc(Node)`, and `free`. Run it with
 `python aglang.py examples/basics/linked_list.ag`; it prints `42`. Pointers refer
-only to AgLang-managed storage and cannot cross the Python boundary.
+only to AgLang-managed storage. Python can access them through `AgRef`.
 
 From the repository root:
 
@@ -183,13 +225,17 @@ python -m examples.engine.engine_demo
   command. The model can only request a lookup or provide an answer; it cannot
   execute arbitrary commands.
 - **Engine:** [`engine_demo.py`](examples/engine/engine_demo.py) owns the frame loop
-  and applies each returned `Decision`. It binds `decide(Observation)` from
+  and applies each returned `Decision`. It reuses one VM and two `AgRef` objects
+  across frames. Python updates the observation and AgLang records the frame
+  count and last position. The host binds `decide(AgentState *, Observation *)` from
   [`engine.ag`](examples/engine/engine.ag), which has no `main` and calls the Python
-  `can_move` callback before deciding to move. Inputs and outputs are passed by
-  value.
+  `can_move` callback before deciding to move. Both pointer arguments share
+  storage with Python. The returned `Decision` is a dictionary copied by value.
 
-Run the regression tests:
+The full suite includes LLM tests. Install the optional dependency first.
+The tests use mocks and a local HTTP server and require no API key.
 
 ```powershell
+python -m pip install -r examples/llm/requirements-llm.txt
 python -m unittest -v
 ```

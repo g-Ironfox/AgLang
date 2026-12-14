@@ -1,0 +1,172 @@
+# Embedding AgLang in Python
+
+Run the examples from the repository root with Python 3.10 or later. The core
+interpreter and [Arena helper](../aglang_arena.py) use the standard library.
+See the [language guide](language-design.md) for AgLang syntax.
+
+## Choose an entry point
+
+| Python API | AgLang entry | Lifetime |
+| --- | --- | --- |
+| `aglang.run(source, modules=...)` | `int main()` with no arguments | Compile and execute once in a temporary VM |
+| `program.function(name)` | Named source function with a pointer-free signature | Reuse checked code with a fresh VM per call |
+| `vm.function(name)` | Named source function, including pointer parameters and results | Reuse checked code and allocations until the host closes the VM |
+
+`aglang.compile(source, modules=...)` checks the whole source and returns a
+`Program`. Embedded scripts may omit `main`. Both binding methods accept
+optional `params` and `returns` keywords to verify the exact signature before
+execution. Call the resulting Python function with positional arguments.
+
+```python
+import aglang
+
+program = aglang.compile("int square(int n) { return n * n; }")
+integer = aglang.Type("int")
+square = program.function("square", params=(integer,), returns=integer)
+assert square(6) == 36
+```
+
+A value-only entry can use pointers internally and call typed Python callbacks.
+`program.function()` checks the entire public signature, including fields and
+array elements. For example, a structure with an `int *` field requires an
+explicit VM even when a particular instance contains `NULL`.
+
+## Share a buffer in both directions
+
+The host registers `normalize` and passes its module to `compile`. The script
+imports that module and calls the Python function with a pointer. Python edits
+the buffer in place. AgLang then reads the updated scores and increments the
+persistent total. The final call passes an empty input with count zero.
+
+```python
+from aglang import AgRef, HostFunction, HostModule, Type, compile
+from aglang_arena import Arena
+
+
+def normalize(scores: AgRef | None, count: int) -> None:
+    for i in range(count):
+        scores[i] = max(0, scores[i])
+
+
+integer = Type("int")
+ptr = Type("Pointer", integer)
+tools = HostModule(structs={}, functions={
+    "normalize": HostFunction((ptr, integer), Type("void"), normalize),
+})
+program = compile('''
+    import tools;
+    void update(int *total, int *scores, int count) {
+        normalize(scores, count);
+        for (int i = 0; i < count; i++) {
+            *total += scores[i];
+        }
+    }
+''', modules={"tools": tools})
+
+with program.create_vm() as vm:
+    update = vm.function("update", params=(ptr, ptr, integer), returns=Type("void"))
+    total = vm.alloc("int")
+    for values in ([10, -4, 5], [27, -1], []):
+        with Arena(vm) as frame:
+            scores = frame.array("int", values) if values else None
+            update(total, scores, len(values))
+            if scores is not None:
+                assert list(scores) == [max(0, x) for x in values]
+        assert scores is None or not scores.valid
+    assert total.read() == 42
+assert not total.valid
+```
+
+`HostFunction` requires an explicit tuple of parameter types, a return type,
+and a callable. Python annotations alone do not register a signature.
+`HostModule.structs` maps structure names to ordered field declarations, e.g.
+`{"Observation": {"position": Type("int")}}`. Declare referenced structures
+before using them in host fields. Register only the modules a script needs.
+
+## Type mapping
+
+| AgLang | Python declaration | Python value |
+| --- | --- | --- |
+| `int` | `Type("int")` | Signed 64-bit `int`, excluding `bool` |
+| `bool` | `Type("bool")` | `bool` |
+| `str` | `Type("str")` | UTF-8 encodable `str` |
+| `State` | `Type("State")` | `dict` with exactly the declared fields |
+| `int[]` | `Type("List", Type("int"))` | `list` copied by value, possibly empty |
+| `int *` | `Type("Pointer", Type("int"))` | Live `AgRef` to `int` in this VM, or `None` for `NULL` |
+| `void` | `Type("void")` | `None` as a result |
+
+The same mapping applies to parameters and results in either direction.
+Structures and arrays are copied recursively. Pointer fields retain their
+identity and lifetime. A Python integer cannot serve as an address.
+
+## Allocate and access storage
+
+- `vm.alloc(ty, count=1)` initializes a positive number of elements. Initial
+  values are zero, `False`, empty text, an empty array, `NULL`, or a structure
+  whose fields follow these rules.
+- `vm.array(ty, values)` copies a nonempty Python list into VM storage. Later
+  changes to the buffer leave the original Python list unchanged. Both methods
+  accept a type name or a `Type` object.
+- `ref.read()` returns a value snapshot. `ref.write(value)` replaces it after
+  checking the type. `ref.field(name)` gives a live reference to a field.
+- `ref[i]` reads an element and `ref[i] = value` writes it. `ref.offset(i)`
+  gives a reference starting at that element. Indices are nonnegative and
+  strictly less than `len(ref)`, the remaining number of accessible elements.
+  A field reference has length one. `ref.type` gives the target `Type`.
+- `ref.valid` reports whether the target is still live. Other references stored
+  inside it can expire independently. Release storage only at its base.
+
+```python
+import aglang
+
+program = aglang.compile('''
+    struct Item { int score; }
+    struct Input { Item *items; int count; }
+    int *last(Input *obs) {
+        if (obs->count == 0) { return NULL; }
+        return &obs->items[obs->count - 1].score;
+    }
+''')
+with program.create_vm() as vm:
+    obs = vm.alloc("Input")
+    last = vm.function("last")
+    assert last(obs) is None
+    items = vm.array("Item", [{"score": 10}, {"score": 20}])
+    obs.write({"items": items, "count": len(items)})
+    score = last(obs)
+    score.write(42)
+    assert items[1] == {"score": 42}
+    assert score == items.offset(1).field("score")
+    obs.write({"items": None, "count": 0})
+    vm.free(items)
+    assert not score.valid
+```
+
+## Ownership and errors
+
+| Created by | Released by |
+| --- | --- |
+| AgLang local declaration | Scope exit, including early return |
+| AgLang `alloc(T)` | AgLang `free(p)` or VM shutdown |
+| Python `vm.alloc` or `vm.array` | `vm.free(ref)` or VM shutdown |
+| `Arena(vm)` helper | `arena.close()` or context exit frees remaining Python allocations. Early `vm.free` is allowed. |
+
+Passing a pointer to another function preserves ownership. To release an
+AgLang heap object from Python before VM shutdown, call an AgLang function
+that frees it. A callback borrowing a local address must finish using it
+before the local scope ends. Closing a VM invalidates all its references.
+
+The VM supports sequential calls. A callback may read or write references
+while the VM executes. Re-entering the same VM or closing it during a call
+raises `AgError`. Each invocation resets its work budget. The default live
+storage limit is 8,000,000 logical units, configurable with
+`program.create_vm(memory_limit=...)`. A stored value costs one unit plus
+its UTF-8 bytes or recursively stored contents. A pointer costs one unit.
+
+Catch `aglang.AgError` for language, binding, invalid reference, and budget
+errors. Failed calls can leave earlier writes and external effects visible.
+Use a context manager for deterministic cleanup. Host callbacks are trusted
+Python code and require their own timeouts and isolation policies.
+
+For complete applications, see the [engine](../examples/engine/engine_demo.py),
+[shared memory](../examples/memory/demo.py), and [LLM host](../examples/llm/aglang_llm.py).

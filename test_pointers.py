@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 
-from aglang import AgError, HostFunction, HostModule, Type, compile, run
+from aglang import AgError, compile, run
 
 
 class PointerTests(unittest.TestCase):
@@ -72,13 +72,7 @@ class PointerTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(AgError, message):
                 compile(source) if 'main' not in source else run(source)
 
-    def test_python_boundary_rejects_pointers_recursively(self):
-        pointer = Type("Pointer", Type("int"))
-        for params, result in [((pointer,), Type("void")), ((), pointer)]:
-            module = HostModule({}, {"callback": HostFunction(params, result, lambda *args: None)})
-            with self.assertRaisesRegex(AgError, "Python boundary"):
-                compile("import host;", modules={"host": module})
-
+    def test_temporary_function_rejects_pointers_recursively(self):
         program = compile('''
             struct Inner { int *p; }
             struct Outer { Inner items[]; }

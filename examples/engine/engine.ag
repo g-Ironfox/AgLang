@@ -1,19 +1,27 @@
 import engine;
 
+struct AgentState {
+    int frame_count;
+    int last_position;
+}
+
 struct Decision {
     int movement;
     bool recharge;
 }
 
-Decision decide(Observation obs) {
-    if (obs.position == 0) {
+Decision decide(AgentState *state, Observation *obs) {
+    state->frame_count++;
+    state->last_position = obs->position;
+
+    if (obs->position == 0) {
         return (Decision){ .movement = 0, .recharge = true };
     }
     int direction = -1;
-    if (obs.position < 0) {
+    if (obs->position < 0) {
         direction = 1;
     }
-    int next = obs.position + direction;
+    int next = obs->position + direction;
     if (!can_move(next)) {
         return (Decision){ .movement = 0, .recharge = false };
     }

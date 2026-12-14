@@ -4,7 +4,7 @@ from pathlib import Path
 from aglang import HostFunction, HostModule, Type, compile
 
 
-def bind_decide(can_move):
+def compile_engine(can_move):
     integer = Type("int")
     observation = Type("Observation")
     engine = HostModule(
@@ -12,18 +12,27 @@ def bind_decide(can_move):
         functions={"can_move": HostFunction((integer,), Type("bool"), can_move)},
     )
     source = Path(__file__).with_name("engine.ag").read_text(encoding="utf-8")
-    return compile(source, modules={"engine": engine}).function(
-        "decide", params=(observation,), returns=Type("Decision"),
-    )
+    return compile(source, modules={"engine": engine})
 
 
 def main():
-    decide = bind_decide(lambda position: -2 <= position <= 2)
-    position = 2
-    for frame in range(3):
-        decision = decide({"position": position})
-        position += decision["movement"]
-        print(f"Frame {frame}: position={position}, recharge={decision['recharge']}")
+    program = compile_engine(lambda position: -2 <= position <= 2)
+    with program.create_vm() as vm:
+        decide = vm.function(
+            "decide",
+            params=(Type("Pointer", Type("AgentState")), Type("Pointer", Type("Observation"))),
+            returns=Type("Decision"),
+        )
+        state = vm.alloc("AgentState")
+        obs = vm.alloc("Observation")
+        position = 2
+        for _ in range(3):
+            obs.write({"position": position})
+            decision = decide(state, obs)
+            position += decision["movement"]
+            snapshot = state.read()
+            print(f"Frame {snapshot['frame_count']}: {snapshot['last_position']} -> {position}, "
+                  f"recharge={decision['recharge']}")
 
 
 if __name__ == "__main__":

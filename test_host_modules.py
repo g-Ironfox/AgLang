@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from aglang import AgError, Checker, HostFunction, HostModule, Interpreter, Parser, Type, compile, run
+from aglang import AgError, Checker, HostFunction, HostModule, Interpreter, Parser, Program, Type, compile, run
 
 
 class HostModuleTests(unittest.TestCase):
@@ -129,7 +129,7 @@ class HostModuleTests(unittest.TestCase):
         host_call = funcs["wrapped"].body.children[0].children[0].children[0]
         self.assertEqual(host_call.function_id, funcs["move"].id)
         self.assertEqual(len({function.id for function in funcs.values()}), len(funcs))
-        interpreter = Interpreter(structs, funcs)
+        interpreter = Interpreter(Program(structs, funcs).create_vm())
         main_id = funcs["main"].id
         wrapped_call.value.value = "missing_source_name"
         host_call.value.value = "missing_host_name"

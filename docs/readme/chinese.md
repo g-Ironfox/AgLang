@@ -31,13 +31,81 @@ python aglang.py examples/basics/energy.ag
 解释器先检查整个程序，再执行并以 JSON 输出 `main()` 的返回值；成功时进程退出码为 0，
 语言错误或文件读取失败时向标准错误输出诊断并以 1 退出。
 
-运行测试：
+## 从 Python 调用 AgLang
+
+| 场景 | 入口 | 内存生命周期 |
+| --- | --- | --- |
+| 执行完整程序 | `aglang.run(source)` | 每次执行 `int main()` 时创建临时 VM |
+| 重复调用纯值接口 | `program.function(name)` | 编译一次，每次调用创建临时 VM，签名中不能含指针 |
+| 跨帧保存状态或共享指针 | `vm.function(name)` | 宿主决定 VM 何时关闭，每次调用重新计算执行预算 |
+
+嵌入式脚本可以省略 `main`。下面的例子用同一块内存累计两次调用的结果。
+
+```python
+import aglang
+
+program = aglang.compile("void add(int *total, int n) { *total += n; }")
+with program.create_vm() as vm:
+    add = vm.function("add")
+    total = vm.alloc("int")
+    add(total, 19)
+    add(total, 23)
+    assert total.read() == 42
+assert not total.valid
+```
+
+[引擎示例](../../examples/engine/engine_demo.py) 在循环外创建 `AgentState` 和 `Observation`。每帧 Python 用 `obs.write()` 更新观测，AgLang 的 `decide(AgentState *state, Observation *obs)` 更新帧数和位置，必要时回调 Python 的 `can_move`。返回的 `Decision` 是独立的字典。
+
+## 从 AgLang 调用 Python
+
+Python 用 `HostFunction` 声明参数类型、返回类型和实现，再用 `HostModule` 公开函数。AgLang 源码必须显式 `import` 对应模块。下面的回调在局部变量有效时修改它。
+
+```python
+from aglang import HostFunction, HostModule, Type, run
+
+def increment(ref):
+    ref.write(ref.read() + 1)
+
+ptr = Type("Pointer", Type("int"))
+tools = HostModule({}, {"increment": HostFunction((ptr,), Type("void"), increment)})
+source = "import tools; int main() { int n = 41; increment(&n); return n; }"
+assert run(source, modules={"tools": tools}) == 42
+```
+
+双向调用都用 `dict` 表示结构体，用 `list` 表示数组值，用 `AgRef` 表示指针，用 `None` 表示 `NULL` 或 `void` 返回值。结构体和数组按值复制，指针字段仍指向原对象。`program.function()` 的公开签名限制也适用于嵌套字段。
+
+## 共享内存与回收
+
+- `vm.alloc("T", count)` 分配并初始化指定数量的元素，默认一个。`vm.array("T", values)` 把非空列表复制到 VM。空输入可传 `None` 和长度 `0`，被调函数要先检查长度。
+- `ref.read()` 和 `ref.write(value)` 读写目标。`ref[i]` 读写元素，`ref.offset(i)` 和 `ref.field(name)` 返回引用。`len(ref)` 给出剩余元素数，`ref.type` 给出目标类型，`ref.valid` 检查引用是否仍然有效。
+- 只能在同一 VM 内使用类型匹配的有效引用。Python 用 `vm.free(ref)` 释放自己分配的基址，AgLang 用 `free(p)` 释放 `alloc(T)` 的结果。局部变量在作用域结束时失效，关闭 VM 后所有引用失效。
+- 可选工具 `from aglang_arena import Arena` 提供 `with Arena(vm) as frame`。退出时它会释放 `frame.alloc()` 和 `frame.array()` 创建的剩余对象，即使中途抛出异常也会清理。需要跨帧保留的数据直接用 `vm.alloc()` 分配。
+- 当前 `T[]` 是数组值，使用 `array_len` 取长度。`T *` 可用 `p[i]` 访问共享缓冲区，需要另传长度。暂不支持 `T a[10]`、数组自动退化和 `p + i`。
+
+## 运行示例与测试
+
+从仓库根目录运行以下离线示例。
+
+| 命令 | 用途 |
+| --- | --- |
+| `python aglang.py examples/basics/state.ag` | 结构体和数组值，输出 `70` |
+| `python aglang.py examples/basics/linked_list.ag` | 链表分配和释放，输出 `42` |
+| `python -m examples.engine.engine_demo` | 连续三帧决策，到达位置零后充电 |
+| `python -m examples.memory.demo` | 双向共享缓冲区，累计结果为 `42` |
+| `python -m examples.react.react_demo` | 使用脚本模拟模型，查询开放时间和票价 |
+
+完整测试包含 LLM 示例，需要安装它的可选依赖。测试使用模拟响应和本地 HTTP 服务，无需 API 密钥。
 
 ```powershell
+python -m pip install -r examples/llm/requirements-llm.txt
 python -m unittest -v
 ```
 
-当前实现支持 C 风格的局部声明、数组、`for`、`break`、`continue`、`++/--`
-和复合赋值。AgLang 源码统一使用 C-style 数组和声明语法。
-外部宿主函数仍必须显式授权和导入。执行步数、递归深度和聚合数据分配有限制；
-这些逻辑限制不等同于操作系统级沙箱。详细预算和 Python 调用接口见[项目说明](../../readme.md#python-interpreter)。
+如需真实模型调用，在环境中设置 `DEEPSEEK_API_KEY` 后任选以下命令。它们会向外部服务发送请求，可能产生费用。
+
+```powershell
+python -m examples.llm.aglang_llm examples/llm/llm.ag
+python -m examples.react.react_demo --live
+```
+
+执行预算限制解释器的工作量和分配量。宿主回调是受信任的 Python 代码，网络、文件和超时策略由宿主负责。运行不受信任的脚本时应另行隔离进程。详见 [Python 接口指南](../python-api.md) 和[语言规范](../language-design.md)。

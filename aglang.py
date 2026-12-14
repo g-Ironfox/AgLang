@@ -207,10 +207,8 @@ class Parser:
                     for field, ty in fields.items():
                         self.export_name(field)
                         element = ty
-                        while isinstance(element, Type) and element.name == "List":
+                        while isinstance(element, Type) and element.name in ("List", "Pointer"):
                             element = element.element
-                        if isinstance(element, Type) and element.name == "Pointer":
-                            raise AgError(f"type {element} cannot cross the Python boundary")
                         if not isinstance(element, Type) or element.name not in self.known_types - {"void"}:
                             raise AgError(f"host structure {name} field {field} uses an undeclared type")
                     structs[name] = dict(fields); self.known_types.add(name)
@@ -386,7 +384,8 @@ class Parser:
 @dataclass(eq=False)
 class Cell:
     value: object
-    heap: bool = False
+    owner: str = "stack"
+    units: int = 0
     alive: bool = True
 
     def release(self):
@@ -399,15 +398,63 @@ class Location:
     cell: Cell
     path: tuple[str | int, ...] = ()
 
+    def remaining(self):
+        if not self.cell.alive: raise AgError("dangling pointer dereference")
+        if self.cell.owner == "python" and len(self.path) == 1:
+            return len(self.cell.value) - self.path[0]
+        return 1
+
+    def offset(self, index):
+        if type(index) is not int or not 0 <= index < self.remaining():
+            raise AgError("pointer index out of range")
+        if index == 0: return self
+        return Location(self.cell, (self.path[0] + index,))
+
+
+class Memory:
+    """Persistent allocations in one VM. Cell identity is never recycled."""
+    def __init__(self, limit):
+        self.limit = limit
+        self.used = 0
+        self.cells = set()
+
+    def charge(self, cell, delta):
+        if self.used + delta > self.limit: raise AgError("VM memory limit exceeded")
+        self.used += delta
+        cell.units += delta
+
+    def create(self, value, owner, units):
+        cell = Cell(value, owner)
+        self.charge(cell, units)
+        self.cells.add(cell)
+        return cell
+
+    def release(self, cell):
+        self.cells.remove(cell)
+        self.used -= cell.units
+        cell.release()
+
+    def close(self):
+        for cell in self.cells: cell.release()
+        self.cells.clear()
+        self.used = 0
+
 
 class Interpreter:
-    def __init__(self, structs, funcs):
-        self.structs=structs; self.steps=0; self.depth=0; self.allocated=0
-        self.functions = {function.id: function for function in funcs.values()}
-        self.heap = set()
-    def close(self):
-        for cell in self.heap: cell.release()
-        self.heap.clear()
+    def __init__(self, vm):
+        self.vm = vm
+        self.structs = vm.program._structs
+        self.functions = vm._functions
+        self.steps = self.depth = self.allocated = 0
+
+    def size(self, value):
+        # Count owned slots and UTF-8 bytes, never follow pointer edges.
+        self.tick(1)
+        if isinstance(value, str): return 1 + len(value.encode("utf-8"))
+        if isinstance(value, tuple): return 1 + sum(self.size(v) for v in value[1].values())
+        if isinstance(value, list): return 1 + sum(self.size(v) for v in value)
+        return 1
+
     @staticmethod
     def leave_scope(env):
         for cell in env.pop().values(): cell.release()
@@ -439,7 +486,7 @@ class Interpreter:
         for (ty, _), value in zip(params, args): self.check_value(ty, value)
         if function.implementation is not None:
             try:
-                result = function.implementation(*(self.host_value(value) for value in args))
+                result = function.implementation(*(self.host_value(ty, value) for (ty, _), value in zip(params, args)))
             except AgError:
                 raise
             except Exception as exc:
@@ -486,19 +533,17 @@ class Interpreter:
             location = self.location(e.children[0], env)
             self.load(location)
             return location
-        if e.op == "deref": return self.load(self.location(e, env))
+        if e.op in ("deref", "pointer_index"): return self.load(self.location(e, env))
         if e.op == "alloc":
             self.allocate(1)
-            cell = Cell(self.zero_value(e.value), heap=True)
-            self.heap.add(cell)
-            return Location(cell)
+            value = self.zero_value(e.value)
+            return Location(self.vm._memory.create(value, "aglang", self.size(value)))
         if e.op == "free":
             pointer = self.eval(e.children[0], env)
             if pointer is None: return None
-            if not pointer.cell.heap or pointer.path: raise AgError("free requires a heap base pointer")
+            if pointer.cell.owner != "aglang" or pointer.path: raise AgError("free requires a heap base pointer")
             if not pointer.cell.alive: raise AgError("double free")
-            self.heap.remove(pointer.cell)
-            pointer.cell.release()
+            self.vm._memory.release(pointer.cell)
             return None
         if e.op == "list":
             self.allocate(len(e.children))
@@ -574,9 +619,10 @@ class Interpreter:
             for scope in reversed(env):
                 if e.value in scope: return Location(scope[e.value])
             raise AgError(f"unknown variable {e.value}")
-        if e.op == "deref":
+        if e.op in ("deref", "pointer_index"):
             pointer = self.eval(e.children[0], env)
             if pointer is None: raise AgError(f"line {e.line}: null pointer dereference")
+            if e.op == "pointer_index": return pointer.offset(self.eval(e.children[1], env))
             return pointer
         if e.op in ("field", "index"):
             base = self.location(e.children[0], env)
@@ -599,7 +645,12 @@ class Interpreter:
     def load(self, location):
         return self.walk_location(location)[0]
     def store(self, location, value):
-        _, parents = self.walk_location(location)
+        old, parents = self.walk_location(location)
+        cell = location.cell
+        delta = self.size(value) - self.size(old) if cell.owner != "stack" else 0
+        # The outer host buffer is storage, not an AgLang array value.
+        buffer = cell.owner == "python"
+        if buffer: parents.pop(0)
         # Rebuild the path instead of mutating aggregates shared by value copies.
         for parent, key in reversed(parents):
             if isinstance(key, int):
@@ -608,7 +659,9 @@ class Interpreter:
             else:
                 self.allocate(len(parent[1]))
                 fields = parent[1].copy(); fields[key] = value; value = (parent[0], fields)
-        location.cell.value = value
+        if delta: self.vm._memory.charge(cell, delta)
+        if buffer: cell.value[location.path[0]] = value
+        else: cell.value = value
     def update_lvalue(self, target, op, env):
         location = self.location(target, env)
         value = self.load(location)
@@ -684,18 +737,25 @@ class Interpreter:
             if set(v[1]) != set(self.structs[ty.name]): raise AgError(f"invalid fields for {ty}")
             for field, field_type in self.structs[ty.name].items():
                 self.tick(1); self.check_value(field_type,v[1][field])
-    def host_value(self, value):
+    def host_value(self, ty, value):
         self.tick(1)
-        if isinstance(value, Location): raise AgError("pointers cannot cross the Python boundary")
+        if ty.name == "Pointer" and value is not None:
+            value.remaining()
+            return AgRef._create(self.vm, value, ty.element)
         if isinstance(value, tuple):
             self.allocate(len(value[1]))
-            return {key: self.host_value(item) for key, item in value[1].items()}
+            return {key: self.host_value(self.structs[ty.name][key], item) for key, item in value[1].items()}
         if isinstance(value, list):
             self.allocate(len(value))
-            return [self.host_value(item) for item in value]
+            return [self.host_value(ty.element, item) for item in value]
         return value
     def language_value(self, ty, value, path):
         self.tick(1)
+        if ty.name == "Pointer":
+            if value is None: return None
+            if not isinstance(value, AgRef) or value.type != ty.element:
+                raise AgError(f"{path}: expected AgRef to {ty.element} or None")
+            return self.vm._location(value)
         if ty.name in self.structs:
             fields = self.structs[ty.name]
             if type(value) is not dict:
@@ -743,8 +803,8 @@ class Checker:
             rt, params, body = function.returns, function.params, function.body
             if body is None:
                 if not callable(function.implementation): raise AgError(f"host function {name} must be callable")
-                self.boundary_type(rt, allow_void=True)
-                for ty, _ in params: self.boundary_type(ty)
+                self.type_exists(rt, allow_void=True)
+                for ty, _ in params: self.type_exists(ty)
                 continue
             self.line = body.line
             self.visible_funcs, self.visible_structs = body.value
@@ -873,12 +933,17 @@ class Checker:
                 raise AgError(f"line {line}: unknown field {e.value} on {base}")
             return self.structs[base.name][e.value]
         if e.op == "index":
+            base_type = self.expr(e.children[0], env)
+            if base_type.name == "Pointer":
+                self.same(Type("int"), self.expr(e.children[1], env), line)
+                e.op = "pointer_index"
+                return base_type.element
             if address: raise AgError(f"line {line}: array elements are not addressable")
             base = self.lvalue(e.children[0], env, line)
             self.same(Type("int"), self.expr(e.children[1], env), line)
             if base.name != "List": raise AgError(f"line {line}: indexing requires an array")
             return base.element
-        if e.op == "deref": return self.expr(e, env)
+        if e.op in ("deref", "pointer_index"): return self.expr(e, env)
         raise AgError(f"line {line}: target must be a variable, field, array element, or pointer dereference")
     def expr(self,e,env):
         self.line = e.line
@@ -924,9 +989,10 @@ class Checker:
             t=self.expr(e.children[0],env)
             if t.name not in self.structs or e.value not in self.structs[t.name]: raise AgError(f"line {e.line}: unknown field {e.value} on {t}")
             return self.structs[t.name][e.value]
-        if e.op=="index":
+        if e.op in ("index", "pointer_index"):
             t=self.expr(e.children[0],env); self.same(Type("int"),self.expr(e.children[1],env),e.line)
-            if t.name!="List": raise AgError(f"line {e.line}: indexing requires an array")
+            if t.name == "Pointer": e.op = "pointer_index"
+            elif t.name != "List": raise AgError(f"line {e.line}: indexing requires an array or pointer")
             return t.element
         if e.op=="call":
             if e.value.op!="name": raise AgError(f"line {e.line}: invalid function call")
@@ -969,9 +1035,10 @@ class Program:
     def __init__(self, structs, funcs):
         self._structs, self._funcs = structs, funcs
 
-    def function(self, name: str, *, params: tuple[Type, ...] | None = None,
-                 returns: Type | None = None) -> Callable[..., object]:
-        """Bind a source function, optionally requiring an exact signature."""
+    def create_vm(self, *, memory_limit=8_000_000) -> VM:
+        return VM(self, memory_limit=memory_limit)
+
+    def _resolve(self, name, params, returns):
         function = self._funcs.get(name)
         if function is None or function.body is None:
             raise AgError(f"no AgLang source function {name}")
@@ -979,26 +1046,173 @@ class Program:
         if (params is not None and params != types) or (returns is not None and returns != function.returns):
             raise AgError(f"signature mismatch for {name}: expected source signature "
                           f"{function.returns} {name}({', '.join(map(str, types))})")
+        return function
+
+    def function(self, name: str, *, params: tuple[Type, ...] | None = None,
+                 returns: Type | None = None) -> Callable[..., object]:
+        """Bind a source function, optionally requiring an exact signature."""
+        function = self._resolve(name, params, returns)
         checker = Checker(self._structs, self._funcs)
-        for ty in types: checker.boundary_type(ty)
+        for ty, _ in function.params: checker.boundary_type(ty)
         checker.boundary_type(function.returns, allow_void=True)
 
         def invoke(*args):
-            interpreter = Interpreter(self._structs, self._funcs)
-            try:
-                if len(args) != len(types): raise AgError(f"{name} expects {len(types)} arguments")
-                values = [interpreter.language_value(ty, value, f"{name} argument {param}")
-                          for (ty, param), value in zip(function.params, args)]
-                return interpreter.host_value(interpreter.call(function.id, values))
-            except AgError as exc:
-                raise AgError(f"runtime error: {exc}") from None
-            except RecursionError:
-                raise AgError("runtime resource error: source or value nesting is too deep") from None
-            finally:
-                interpreter.close()
+            with self.create_vm() as vm:
+                return vm._invoke(function, args)
 
         invoke.__name__ = name
         return invoke
+
+
+@dataclass(frozen=True, repr=False, init=False)
+class AgRef:
+    """A typed view of a VM location. Obtain references from a VM or callback."""
+    _vm: VM
+    _loc: Location
+    type: Type
+
+    def __init__(self):
+        raise TypeError("obtain AgRef from a VM or a host callback")
+
+    @classmethod
+    def _create(cls, vm, loc, ty):
+        ref = object.__new__(cls)
+        object.__setattr__(ref, "_vm", vm)
+        object.__setattr__(ref, "_loc", loc)
+        object.__setattr__(ref, "type", ty)
+        return ref
+
+    @property
+    def valid(self):
+        return not self._vm.closed and self._loc.cell.alive
+
+    def read(self):
+        loc = self._vm._location(self)
+        ctx = self._vm._context()
+        return ctx.host_value(self.type, ctx.load(loc))
+
+    def write(self, value):
+        loc = self._vm._location(self)
+        ctx = self._vm._context()
+        ctx.store(loc, ctx.language_value(self.type, value, "AgRef.write"))
+
+    def field(self, name):
+        loc = self._vm._location(self)
+        fields = self._vm.program._structs.get(self.type.name, {})
+        if name not in fields: raise AgError(f"unknown field {name} on {self.type}")
+        return AgRef._create(self._vm, Location(loc.cell, (*loc.path, name)), fields[name])
+
+    def offset(self, index):
+        return AgRef._create(self._vm, self._vm._location(self).offset(index), self.type)
+
+    def __len__(self):
+        return self._vm._location(self).remaining()
+
+    def __getitem__(self, index):
+        return self.offset(index).read()
+
+    def __setitem__(self, index, value):
+        self.offset(index).write(value)
+
+    def __iter__(self):
+        for index in range(len(self)): yield self[index]
+
+
+class VM:
+    """One memory space shared across sequential calls to a checked program."""
+    def __init__(self, program, *, memory_limit=8_000_000):
+        if type(memory_limit) is not int or memory_limit < 1:
+            raise AgError("memory_limit must be a positive integer")
+        self.program = program
+        self._memory = Memory(memory_limit)
+        self._functions = {f.id: f for f in program._funcs.values()}
+        self._active = None
+        self._closed = False
+
+    @property
+    def closed(self): return self._closed
+
+    def _ensure_open(self):
+        if self.closed: raise AgError("VM is closed")
+
+    def __enter__(self):
+        self._ensure_open()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        if self._active is not None: raise AgError("cannot close an executing VM")
+        self._memory.close()
+        self._closed = True
+
+    def _context(self):
+        self._ensure_open()
+        return self._active or Interpreter(self)
+
+    def _location(self, ref):
+        self._ensure_open()
+        if not isinstance(ref, AgRef) or ref._vm is not self:
+            raise AgError("expected an AgRef from this VM")
+        if not ref.valid: raise AgError("dangling pointer: expired AgRef")
+        return ref._loc
+
+    def alloc(self, ty, count=1):
+        return self._allocate(ty, count)
+
+    def array(self, ty, values):
+        if type(values) is not list: raise AgError("array requires a list")
+        return self._allocate(ty, len(values), values)
+
+    def _allocate(self, ty, count, values=None):
+        ctx = self._context()
+        if isinstance(ty, str): ty = Type(ty)
+        Checker(self.program._structs, self.program._funcs).type_exists(ty)
+        if type(count) is not int or count < 1: raise AgError("allocation count must be positive")
+        if count > self._memory.limit - self._memory.used: raise AgError("VM memory limit exceeded")
+        ctx.allocate(count)
+        if values is None:
+            data = [ctx.zero_value(ty) for _ in range(count)]
+        else:
+            data = [ctx.language_value(ty, v, f"array[{i}]") for i, v in enumerate(values)]
+        cell = self._memory.create(data, "python",
+                                   sum(ctx.size(v) for v in data))
+        return AgRef._create(self, Location(cell, (0,)), ty)
+
+    def free(self, ref):
+        loc = self._location(ref)
+        if loc.cell.owner != "python" or loc.path != (0,):
+            raise AgError("vm.free requires a Python-owned base pointer")
+        self._memory.release(loc.cell)
+
+    def function(self, name, *, params=None, returns=None):
+        self._ensure_open()
+        function = self.program._resolve(name, params, returns)
+
+        def invoke(*args):
+            return self._invoke(function, args)
+
+        invoke.__name__ = name
+        return invoke
+
+    def _invoke(self, function, args):
+        self._ensure_open()
+        if self._active is not None: raise AgError("VM is already executing")
+        name = function.name
+        ctx = self._active = Interpreter(self)
+        try:
+            if len(args) != len(function.params):
+                raise AgError(f"{name} expects {len(function.params)} arguments")
+            values = [ctx.language_value(ty, value, f"{name} argument {param}")
+                      for (ty, param), value in zip(function.params, args)]
+            return ctx.host_value(function.returns, ctx.call(function.id, values))
+        except AgError as exc:
+            raise AgError(f"runtime error: {exc}") from None
+        except RecursionError:
+            raise AgError("runtime resource error: source or value nesting is too deep") from None
+        finally:
+            self._active = None
 
 
 def compile(source: str, *, modules: Mapping[str, HostModule] | None = None) -> Program:

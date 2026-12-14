@@ -1,0 +1,14 @@
+import tools;
+
+struct State {
+    int total;
+    int frames;
+}
+
+void update(State *state, int *scores, int count) {
+    normalize(scores, count);
+    for (int i = 0; i < count; i++) {
+        state->total += scores[i];
+    }
+    state->frames++;
+}

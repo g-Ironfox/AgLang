@@ -2,7 +2,7 @@ from pathlib import Path
 import unittest
 
 from aglang import AgError, run
-from examples.engine.engine_demo import bind_decide
+from examples.engine.engine_demo import compile_engine
 from examples.react.react_demo import create_react_module, scripted_model
 
 
@@ -52,8 +52,16 @@ class ExampleTests(unittest.TestCase):
             queried.append(position)
             return position != -1
 
-        decide = bind_decide(can_move)
-        self.assertEqual(decide({"position": 2}), {"movement": -1, "recharge": False})
-        self.assertEqual(decide({"position": -2}), {"movement": 0, "recharge": False})
-        self.assertEqual(decide({"position": 0}), {"movement": 0, "recharge": True})
+        with compile_engine(can_move).create_vm() as vm:
+            decide = vm.function("decide")
+            state = vm.alloc("AgentState")
+            obs = vm.alloc("Observation")
+            for frame, (position, movement, recharge) in enumerate([
+                (2, -1, False), (-2, 0, False), (0, 0, True),
+            ], start=1):
+                obs.write({"position": position})
+                self.assertEqual(decide(state, obs), {"movement": movement, "recharge": recharge})
+                self.assertEqual(state.read(), {"frame_count": frame, "last_position": position})
+        self.assertFalse(state.valid)
+        self.assertFalse(obs.valid)
         self.assertEqual(queried, [1, -1])
