@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .errors import AgError
 from .memory import Cell, Location
-from .numeric import INTEGRAL, INTEGER_OPS, REAL, arithmetic, checked, convert_value, integer_unary, real_value
+from .numeric import COMPARISONS, INTEGRAL, INTEGER_OPS, REAL, arithmetic, checked, convert_value, integer_unary, real_value
 from .vm import AgRef
 
 
@@ -83,22 +83,59 @@ class Interpreter:
         for (_,pn), val in zip(params,args): env[0][pn]=Cell(val)
         self.depth += 1
         try:
-            return self.call_body(name, rt, body, env)
+            return self.call_body(name, rt, function.code, env)
         except AgError as exc:
             origin = f" ({function.library}.h)" if function.library else ""
             raise AgError(f"{exc}\n  in {name}(){origin}") from None
         finally:
             self.depth -= 1
             self.leave_scope(env)
-    def call_body(self, name, rt, body, env):
-        try: self.exec(body,env)
-        except Return as r:
-            if rt.name == "void":
-                if r.value is not None: raise AgError(f"void function {name} cannot return a value")
-            else: self.check_value(rt,r.value)
-            return r.value
+    def call_body(self, name, rt, code, env):
+        active, pc = (), 0
+        try:
+            while pc < len(code):
+                ins = code[pc]
+                self.tick(ins.line)
+                # A jump retains only the common lexical ancestors. This also
+                # handles entry into a nested case or a label inside a loop.
+                if active != ins.scopes:
+                    common = 0
+                    for old, new in zip(active, ins.scopes):
+                        if old is not new: break
+                        common += 1
+                    while len(env) > common + 1: self.leave_scope(env)
+                    active = ins.scopes
+                    env.extend({} for _ in range(len(active) - common))
+                pc += 1
+                if ins.op == 'jump': pc = ins.targets[None]
+                elif ins.op == 'branch':
+                    if not self.require_bool(self.eval(ins.expr, env)): pc = ins.targets[None]
+                elif ins.op == 'switch':
+                    key = self.eval(ins.expr, env)
+                    pc = ins.targets.get(key, ins.targets[None])
+                elif ins.op == 'decl':
+                    var, ty = ins.value
+                    value = self.eval(ins.expr, env)
+                    self.check_value(ty, value)
+                    if var in env[-1]: env[-1][var].value = value
+                    else: env[-1][var] = Cell(value)
+                elif ins.op == 'expr': self.eval(ins.expr, env)
+                elif ins.op == 'return':
+                    value = None if ins.expr is None else self.eval(ins.expr, env)
+                    self.check_value(rt, value)
+                    return value
+        finally:
+            while len(env) > 1: self.leave_scope(env)
         if rt.name != "void": raise AgError(f"function {name} did not return a value")
-        return None
+
+    def local(self, e, env):
+        # A jump can bypass an initializer. Materialize zero storage on first
+        # use, without accidentally reading a shadowed outer declaration.
+        depth, ty = e.binding
+        scope = env[depth]
+        if e.value not in scope: scope[e.value] = Cell(self.zero_value(ty))
+        return scope[e.value]
+
     def eval(self,e,env):
         try:
             return self.eval_inner(e,env)
@@ -116,10 +153,7 @@ class Interpreter:
         if e.op == "zero": return self.zero_value(e.value)
         if e.op in ("convert", "cast"):
             return convert_value(self.eval(e.children[0], env), e.value.name)
-        if e.op == "name":
-            for scope in reversed(env):
-                if e.value in scope: return scope[e.value].value
-            raise AgError(f"line {e.line}: unknown variable {e.value}")
+        if e.op == "name": return self.local(e, env).value
         if e.op == "null": return None
         if e.op == "decay":
             base = self.location(e.children[0], env)
@@ -223,7 +257,7 @@ class Interpreter:
                 return a.offset(b if op == "+" else -b, arithmetic=True)
             if a is None or b is None: raise AgError("null pointer arithmetic")
             if op in INTEGER_OPS: return arithmetic(op, a, b, e.precision)
-            return {"<":lambda:a<b,"<=":lambda:a<=b,">":lambda:a>b,">=":lambda:a>=b}[op]()
+            return COMPARISONS[op](a, b)
         raise AgError(f"unsupported expression {e.op}")
     @staticmethod
     def require_bool(v):
@@ -238,10 +272,7 @@ class Interpreter:
             cell = env[-1].setdefault(id(e), Cell(value))
             cell.value = value
             return Location(cell)
-        if e.op == "name":
-            for scope in reversed(env):
-                if e.value in scope: return Location(scope[e.value])
-            raise AgError(f"unknown variable {e.value}")
+        if e.op == "name": return Location(self.local(e, env))
         if e.op in ("deref", "pointer_index"):
             pointer = self.eval(e.children[0], env)
             if pointer is None: raise AgError(f"line {e.line}: null pointer dereference")
@@ -311,63 +342,6 @@ class Interpreter:
         self.store(location, value)
         return old if e.op == "postfix" else value
 
-    def exec_scope(self, s, env):
-        env.append({})
-        try: self.exec(s, env)
-        finally: self.leave_scope(env)
-    def exec(self,s,env):
-        self.tick(s.line)
-        if s.op=="block":
-            env.append({})
-            try:
-                for x in s.children: self.exec(x,env)
-            finally: self.leave_scope(env)
-        elif s.op == "decls":
-            for decl in s.children: self.exec(decl, env)
-        elif s.op == "do":
-            while True:
-                try: self.exec_scope(s.children[1], env)
-                except Continue: pass
-                except Break: break
-                if not self.eval(s.children[0], env): break
-        elif s.op == "switch":
-            key = self.eval(s.children[0], env)
-            labels, body = s.value
-            start = labels.get(key, labels.get(None, len(body)))
-            env.append({})
-            try:
-                for i in range(start, len(body)): self.exec(body[i], env)
-            except Break: pass
-            finally: self.leave_scope(env)
-        elif s.op=="decl":
-            name,ty=s.value; v=self.eval(s.children[0],env)
-            self.check_value(ty,v)
-            if name in env[-1]: raise AgError(f"duplicate name {name}")
-            env[-1][name]=Cell(v)
-        elif s.op == "empty": return
-        elif s.op=="expr": self.eval(s.children[0],env)
-        elif s.op=="return": raise Return(None if s.children[0] is None else self.eval(s.children[0],env))
-        elif s.op=="if":
-            if self.require_bool(self.eval(s.children[0],env)): self.exec_scope(s.children[1],env)
-            elif s.children[2] is not None: self.exec_scope(s.children[2],env)
-        elif s.op=="while":
-            while self.require_bool(self.eval(s.children[0],env)):
-                try: self.exec_scope(s.children[1],env)
-                except Continue: continue
-                except Break: break
-        elif s.op=="for":
-            init, cond, post, body = s.children
-            env.append({})
-            try:
-                if init is not None: self.exec(init, env)
-                while cond is None or self.require_bool(self.eval(cond, env)):
-                    try: self.exec_scope(body, env)
-                    except Break: break
-                    except Continue: pass
-                    if post is not None: self.exec(post, env)
-            finally: self.leave_scope(env)
-        elif s.op=="break": raise Break()
-        elif s.op=="continue": raise Continue()
     def check_value(self,ty,v):
         if ty.name in REAL and type(v) is not float: raise AgError(f"expected {ty}")
         if ty.name == "bool":
@@ -427,14 +401,3 @@ class Interpreter:
             try: return checked(value, ty.name)
             except AgError as exc: raise AgError(f"{path}: {exc}") from None
         raise AgError(f"{path}: expected {ty}")
-
-class Return(Exception):
-    def __init__(self,value): self.value=value
-
-
-class Break(Exception):
-    pass
-
-
-class Continue(Exception):
-    pass

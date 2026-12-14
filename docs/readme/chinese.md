@@ -121,7 +121,7 @@ int score(Point p);
 int score(Point p) { return (int)(p.x * 1.5f + p.y); }
 ```
 
-支持 `switch`、`case`、`default` 和 `do ... while`。分支默认贯穿，声明局部变量的分支需用花括号包裹。`float` 和 `double` 分别为 32 位、64 位，拒绝非有限值。
+支持 `switch`、`case`、`default`、`do ... while` 和函数内 `goto`。分支默认贯穿；case 共用词法作用域，跳过声明初始化的局部变量使用零值；跳出作用域会释放局部变量。标签在函数内唯一，跳转也参与返回路径检查。`float` 和 `double` 分别为 32 位、64 位，拒绝非有限值。
 
 ## 整数模型
 

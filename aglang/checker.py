@@ -5,7 +5,8 @@ from dataclasses import replace
 
 from .ast import Expr
 from .errors import AgError
-from .numeric import (INTEGRAL, INTEGER_OPS, NUMERIC, REAL, WIDTH, arithmetic,
+from .flow import Flow
+from .numeric import (COMPARISONS, INTEGRAL, INTEGER_OPS, NUMERIC, REAL, WIDTH, arithmetic,
                       common_type, convert_value, integer_unary, promote)
 from .types import AgType, writable
 
@@ -14,38 +15,52 @@ class Checker:
     """Static validation pass; execution is only started after this succeeds."""
     def __init__(self, structs, funcs):
         self.library = None
-        self.visible_funcs, self.visible_structs = set(), set()
-        self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.switch_depth = 0; self.sizes = {}
+        self.visible_funcs, self.visible_structs = set(), set(structs)
+        self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.switches = []; self.sizes = {}
     def constant(self, e, env):
         # Use the same promotions and checked operations as runtime expressions.
         ty = self.expr(e, env)
-        if ty.name not in INTEGRAL or ty.name == "bool":
+        if ty.name not in INTEGRAL:
             raise AgError("expected an integer constant expression")
-        return self.fold(e)
+        return int(self.fold(e))
 
     def fold(self, e):
         if e.op == "literal": return e.value
         if e.op in ("cast", "convert") and e.value.name in NUMERIC:
-            return convert_value(self.fold(e.children[0]), e.value.name)
+            value = self.fold(e.children[0])
+            if e.value.name in INTEGRAL and type(value) is float: value = int(value)
+            return convert_value(value, e.value.name)
+        if e.op == "conditional":
+            return self.fold(e.children[1 if self.fold(e.children[0]) else 2])
+        if e.op == "unary" and e.value == "!": return not self.fold(e.children[0])
+        if e.op == "binary":
+            left, right = e.children
+            if e.value == "&&": return self.fold(left) and self.fold(right)
+            if e.value == "||": return self.fold(left) or self.fold(right)
+            if e.value in COMPARISONS: return COMPARISONS[e.value](self.fold(left), self.fold(right))
         if e.op == "unary" and e.value in ("+", "-", "~"):
-            return integer_unary(e.value, self.fold(e.children[0]), e.precision)
+            value = self.fold(e.children[0])
+            if type(value) is float: return -value if e.value == "-" else value
+            return integer_unary(e.value, value, e.precision)
         if e.op == "binary" and e.value in INTEGER_OPS:
             return arithmetic(e.value, self.fold(e.children[0]), self.fold(e.children[1]), e.precision)
         raise AgError("expected an integer constant expression")
 
-    def resolve(self, ty, env, *, incomplete=False):
+    def resolve(self, ty, env, *, incomplete=False, indirect=False):
         if isinstance(ty, AgType) and ty.name in ("Array", "Pointer"):
-            element = self.resolve(ty.element, env)
+            element = self.resolve(ty.element, env, indirect=ty.name == "Pointer")
+            if isinstance(ty.length, Expr) and ty.length.op == "literal" and type(ty.length.value) is bool:
+                raise AgError("expected an integer array length")
             length = self.constant(ty.length, env) if isinstance(ty.length, Expr) else ty.length
             ty = replace(ty, element=element, length=length)
             if incomplete and ty.name == "Array" and length is None: return ty
-        self.type_exists(ty)
+        self.type_exists(ty, indirect=indirect)
         return ty
 
-    def parameter_type(self, ty, env):
+    def parameter_type(self, ty, env, *, prototype=False):
         fixed = ty.name == "Array" and ty.const
         if fixed: ty = replace(ty, const=False)
-        ty = self.resolve(ty, env, incomplete=True)
+        ty = self.resolve(ty, env, incomplete=True, indirect=(prototype or ty.name == "Pointer"))
         if ty.name == "Array": return AgType.pointer(ty.element, const=fixed)
         return ty
 
@@ -58,6 +73,7 @@ class Checker:
             if function.builtin: continue
             rt, params, body = function.returns, function.params, function.body
             if body is None:
+                self.visible_structs = set(self.structs)
                 if not callable(function.implementation): raise AgError(f"host function {name} must be callable")
                 self.type_exists(rt, allow_void=True)
                 if rt.name == "Array": raise AgError("functions cannot return arrays")
@@ -68,7 +84,7 @@ class Checker:
             self.library = function.library
             self.line = body.line
             self.visible_funcs, self.visible_structs = body.value
-            self.type_exists(rt, allow_void=True)
+            if rt.name != "void": rt = self.resolve(rt, [])
             if rt.name == "Array": raise AgError("functions cannot return arrays")
             env = [{}]
             resolved = []
@@ -76,7 +92,7 @@ class Checker:
                 ty = self.parameter_type(ty, env)
                 resolved.append((ty, pn))
                 env[0][pn] = ty
-            self.funcs[name] = replace(function, params=tuple(resolved))
+            self.funcs[name] = replace(function, returns=rt, params=tuple(resolved))
             if len(env[0]) != len(params): raise AgError(f"duplicate parameter in {name}")
             for ty,pn in resolved:
                 if pn in self.funcs or pn in self.structs:
@@ -88,10 +104,13 @@ class Checker:
             name, rt = function.name, function.returns
             self.library = function.library
             self.visible_funcs, self.visible_structs = body.value
+            self.visible_structs = self.visible_structs.copy()
             env = [{pn: ty for ty, pn in function.params}]
             for statement in body.children: self.stmt(statement, env, rt)
-            if rt.name != "void" and not self.returns(body): raise AgError(f"function {name} may not return {rt}")
-    def type_exists(self, ty, allow_void=False):
+            flow = Flow(body)
+            self.funcs[name] = replace(function, code=tuple(flow.code))
+            if rt.name != "void" and flow.falls_through(self.fold): raise AgError(f"function {name} may not return {rt}")
+    def type_exists(self, ty, allow_void=False, *, indirect=False):
         if not isinstance(ty, AgType): raise AgError("expected an AgType declaration")
         if type(ty.const) is not bool: raise AgError("const must be bool")
         if ty.const and ty.name == "Array": raise AgError("qualify the array element type")
@@ -100,10 +119,13 @@ class Checker:
                 raise AgError("expected a positive fixed array length")
         elif ty.length is not None: raise AgError("only arrays have a length")
         if ty.name == "void" and allow_void and ty.element is None: return
+        if ty.name in getattr(self.structs, "declared", ()) and ty.name not in self.visible_structs:
+            if indirect and ty.element is None: return
+            raise AgError(f"incomplete type {ty}")
         if ty.name not in NUMERIC and ty.name not in ("Array", "Pointer") and ty.name not in self.structs: raise AgError(f"unknown type {ty}")
         if ty.name in ("Array", "Pointer"):
             if ty.element is None: raise AgError(f"invalid compound type {ty}")
-            self.type_exists(ty.element)
+            self.type_exists(ty.element, indirect=ty.name == "Pointer")
         elif ty.element is not None:
             raise AgError(f"unexpected element type on {ty}")
     def boundary_type(self, ty, allow_void=False):
@@ -120,23 +142,6 @@ class Checker:
                 raise AgError(f"type {value_type} cannot cross the Python boundary")
 
         visit(ty)
-    def returns(self,s):
-        if s.op == "switch":
-            labels, body = s.value
-            if None not in labels: return False
-            guaranteed = False
-            entries = set(labels.values())
-            if len(body) in entries: return False
-            for index in reversed(range(len(body))):
-                stmt = body[index]
-                if self.returns(stmt): guaranteed = True
-                elif stmt.op in ("break", "continue", "if", "block"): guaranteed = False
-                if index in entries and not guaranteed: return False
-            return True
-        if s.op == "do": return self.returns(s.children[1])
-        return (s.op=="return" or
-                s.op=="block" and any(self.returns(x) for x in s.children) or
-                s.op=="if" and s.children[2] is not None and self.returns(s.children[1]) and self.returns(s.children[2]))
     def scoped_stmt(self, s, env, rt):
         env.append({})
         self.stmt(s, env, rt)
@@ -149,19 +154,18 @@ class Checker:
             env.pop()
         elif s.op == "decls":
             for decl in s.children: self.stmt(decl, env, rt)
+        elif s.op == "complete": self.visible_structs.add(s.value)
+        elif s.op == "label": self.stmt(s.children[0], env, rt)
+        elif s.op == "goto": return
         elif s.op == "switch":
-            control = self.integer_expr(s.children[0], env)
-            labels, body = {}, []
-            env.append({}); self.switch_depth += 1
-            for label, statements in s.value:
-                key = convert_value(self.constant(label, env), control.name) if label is not None else None
-                if key in labels: raise AgError("duplicate case or default")
-                labels[key] = len(body)
-                for stmt in statements:
-                    if stmt.op in ("decl", "decls"): raise AgError("wrap switch declarations in a block")
-                    self.stmt(stmt, env, rt); body.append(stmt)
-            self.switch_depth -= 1; env.pop()
-            s.value = labels, body
+            self.switches.append(self.integer_expr(s.children[0], env))
+            self.scoped_stmt(s.children[1], env, rt)
+            self.switches.pop()
+        elif s.op == "case":
+            if not self.switches: raise AgError("case or default outside switch")
+            if s.value is not None:
+                s.value = convert_value(self.constant(s.value, env), self.switches[-1].name)
+            self.stmt(s.children[0], env, rt)
         elif s.op=="decl":
             n, t = s.value
             t = self.initialize(t, s.children[0], env)
@@ -197,7 +201,7 @@ class Checker:
             if post is not None: self.stmt(post, env, rt)
             env.pop()
         elif s.op in ("break", "continue"):
-            if s.op == "break" and self.switch_depth: return
+            if s.op == "break" and self.switches: return
             if self.loop_depth == 0: raise AgError(f"line {s.line}: {s.op} outside loop")
     def check_return_address(self, e):
         if e.op == "conditional":
@@ -353,8 +357,11 @@ class Checker:
         if e.op == "compound_literal" and e.value.name == "Array": return self.expr(e, env)
         if e.op == "string" and address: return self.expr(e, env)
         if e.op == "name":
-            for scope in reversed(env):
-                if e.value in scope: return scope[e.value]
+            for depth in reversed(range(len(env))):
+                if e.value in env[depth]:
+                    ty = env[depth][e.value]
+                    e.binding = depth, ty
+                    return ty
             raise AgError(f"line {line}: unknown variable {e.value}")
         if e.op == "field":
             base = self.lvalue(e.children[0], env, line, address=address)
@@ -364,6 +371,7 @@ class Checker:
         if e.op == "index":
             base_type = self.expr(e.children[0], env)
             if base_type.name == "Pointer":
+                self.type_exists(base_type.element)
                 self.integer_expr(e.children[1], env)
                 e.op = "pointer_index"
                 return base_type.element
@@ -401,9 +409,10 @@ class Checker:
         if e.op == "deref":
             ty = self.converted(e.children[0], env)
             if ty.name != "Pointer": raise AgError(f"line {e.line}: dereference requires a typed pointer")
+            self.type_exists(ty.element)
             return ty.element
         if e.op == "alloc":
-            self.type_exists(e.value)
+            e.value = self.resolve(e.value, env)
             return AgType("Pointer", e.value)
         if e.op == "free":
             ty = self.expr(e.children[0], env)
@@ -414,10 +423,7 @@ class Checker:
         if e.op=="literal":
             if e.precision: return AgType(e.precision)
             return AgType("bool") if isinstance(e.value,bool) else AgType("int")
-        if e.op=="name":
-            for scope in reversed(env):
-                if e.value in scope: return scope[e.value]
-            raise AgError(f"line {e.line}: unknown variable {e.value}")
+        if e.op=="name": return self.lvalue(e, env, e.line)
         if e.op=="struct_init":
             if e.value not in self.structs: raise AgError(f"line {e.line}: designated initializer needs a known structure type")
             expected = self.structs[e.value]; given = {}
@@ -437,7 +443,9 @@ class Checker:
             return t.member(self.structs[t.name][e.value])
         if e.op in ("index", "pointer_index"):
             t=self.expr(e.children[0],env); self.integer_expr(e.children[1], env)
-            if t.name == "Pointer": e.op = "pointer_index"
+            if t.name == "Pointer":
+                self.type_exists(t.element)
+                e.op = "pointer_index"
             elif t.name == "Array": e.value = t.length
             else: raise AgError(f"line {e.line}: indexing requires an array or pointer")
             return t.element
@@ -447,8 +455,10 @@ class Checker:
             if n not in self.visible_funcs: raise AgError(f"line {e.line}: function {n} must be declared before use")
             function = self.funcs[n]
             rt,params=function.returns,function.params
+            self.type_exists(rt, allow_void=True)
             if len(e.children)!=len(params): raise AgError(f"line {e.line}: wrong argument count for {n}")
             for argument,(expected,_) in zip(e.children,params):
+                self.type_exists(expected)
                 self.same(expected,self.expr_expected(argument,expected,env),e.line)
             e.function_id = function.id
             return rt
@@ -460,6 +470,7 @@ class Checker:
                 self.same(target, self.expr_expected(e.children[1], target, env), e.line)
             else:
                 if target.name == "Pointer":
+                    self.type_exists(target.element)
                     if e.value not in ("++", "--", "+=", "-="): raise AgError("invalid pointer update")
                     if e.op == "assign": self.integer_expr(e.children[1], env)
                 else:
@@ -516,6 +527,9 @@ class Checker:
                 return ty
             if a.name in INTEGRAL: a = self.coerce(left, a, AgType(promote(a.name)))
             if b.name in INTEGRAL: b = self.coerce(right, b, AgType(promote(b.name)))
+            if op in ("+", "-"):
+                for operand in (a, b):
+                    if operand.name == "Pointer": self.type_exists(operand.element)
             if op in ("+", "-") and a.name == "Pointer" and b.name in INTEGRAL: return a
             if op == "+" and a.name in INTEGRAL and b.name == "Pointer": return b
             if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a

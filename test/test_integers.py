@@ -56,3 +56,19 @@ class IntegerTests(unittest.TestCase):
             ref = vm.alloc('uint8_t')
             with self.assertRaises(AgError): ref.write(256)
             with self.assertRaises(AgError): vm.alloc('int').write(2**31)
+
+    def test_hex_float_and_lp64_mappings(self):
+        self.assertEqual(run('int main(){_Bool b=1; return b ? 0x1.5p+5f : 0;}'), 42)
+        self.assertEqual(compile('double f(){return 0X.8P-1;}').function('f')(), .25)
+        for name in ('intptr_t', 'uintptr_t', 'intmax_t', 'uintmax_t'):
+            self.assertEqual(AgType.parse(name), AgType.integer(64, signed=not name.startswith('u')))
+        self.assertEqual(run('int main(){return (unsigned char)256.0;}'), 0)
+        for expr in ('0x1p9999', '0x1.2', '(-1)<<2'):
+            with self.subTest(expr=expr), self.assertRaises(AgError): run('int main(){return '+expr+';}')
+
+    def test_short_circuit_constant_expressions(self):
+        self.assertEqual(run('''enum Mode {N = (1U < -1) ? 40 : 1/0, M = !0 && (1 || 1/0)};
+            int main(){ int a[(int)(-0x1p1)+4];
+                switch(1){case 3>2: return N+M+sizeof(a)/sizeof(int)-1; default:return 0;} }'''), 42)
+        self.assertEqual(AgType.parse('int[(2>1)?4:1/0]'), AgType.array(AgType.int(), 4))
+        with self.assertRaises(AgError): compile('enum X { A = 0 ? 1 : 1/0 };')

@@ -88,7 +88,7 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-typedef struct enum const if else while do for switch case default break continue return true false int bool char float double void NULL alloc free sizeof
+typedef struct enum const if else while do for switch case default break continue return goto true false int bool char float double void NULL alloc free sizeof
 ```
 
 The built-ins `strlen` and `strcmp` and internal type names `Array`, `Pointer`, and `Null` are reserved.
@@ -140,7 +140,7 @@ discards a result. Casts cannot reinterpret memory or discard `const`.
 
 `float` rounds to binary32, `double` uses binary64. Non-finite values and
 division by zero are errors. Decimal floating literals support exponents and
-an optional `f` suffix, for example `.5f` and `1.25e-2`.
+an optional `f` suffix, for example `.5f` and `1.25e-2`. Hexadecimal floating constants follow C syntax, such as `0x1.5p+5f`. Integer constant expressions support casts, comparisons, logical operators and conditional expressions; logical and conditional operators short-circuit while folding.
 
 ```c
 int count = 3;
@@ -296,7 +296,7 @@ int factorial(int n) {
 
 ### Return values
 
-Every path through a non-`void` function must return a value of its declared type. A final `return` or an `if`/`else` whose branches both return satisfies this requirement. Loops alone do not establish that a function always returns; put an explicit return after a loop when needed.
+Every path through a non-`void` function must return a value of its declared type. A final `return` or an `if`/`else` whose branches both return satisfies this requirement. Loops alone do not establish that a function always returns; put an explicit return after a loop when needed. Reachable `goto` edges and labels participate in this check.
 
 ```c
 int maximum(int left, int right) {
@@ -582,7 +582,12 @@ int count_to(int limit) {
 `do { ... } while (condition);` runs the body before testing the condition.
 `continue` jumps to that test. `switch` accepts integral values, constant `case`
 labels and one optional `default`. Execution falls through until `break` or the
-end of the switch. Wrap case-local declarations in braces. `continue` targets
+end of the switch. Case labels may nest in compounds; `goto label;` can jump
+forward or backward within the current function and shares one function-level
+label namespace. Every jump preserves lexical scope boundaries, discards exited
+locals, and starts any entered local at its zero value unless its declaration is
+executed. Switch cases share a scope, so declarations are visible after their
+declaration even when a case jump bypasses initialization. `continue` targets
 the enclosing loop. Enumerators have integer values, starting at zero unless
 specified, as in `typedef enum { IDLE, RUN = 4, STOP } State;`.
 

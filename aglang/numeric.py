@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import operator
 import struct
 
 from .errors import AgError
@@ -19,7 +20,9 @@ LIMITS = {name: (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if name in SIGNED
 LIMITS["bool"] = (0, 1)
 INTEGRAL = set(WIDTH)
 SPECIFIERS = {"signed", "unsigned", "char", "short", "int", "long"}
-ALIASES = {"size_t": "unsigned long", "ptrdiff_t": "long"}
+ALIASES = {"size_t": "unsigned long", "ptrdiff_t": "long", "_Bool": "bool",
+           "intptr_t": "long", "uintptr_t": "unsigned long",
+           "intmax_t": "long", "uintmax_t": "unsigned long"}
 for rank, bits in enumerate((8, 16, 32, 64)):
     ALIASES[f"int{bits}_t"] = SIGNED[rank]
     ALIASES[f"uint{bits}_t"] = UNSIGNED[rank]
@@ -27,6 +30,8 @@ for rank, bits in enumerate((8, 16, 32, 64)):
 REAL = {"float", "double"}
 NUMERIC = INTEGRAL | REAL
 INTEGER_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "^", "|"}
+COMPARISONS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, ">": operator.gt,
+               "<=": operator.le, ">=": operator.ge}
 ASSIGNMENTS = {"="} | {op + "=" for op in INTEGER_OPS}
 
 
@@ -81,7 +86,7 @@ def checked(value, kind="int"):
 
 def real_value(value, kind):
     try:
-        result = float(value)
+        result = float.fromhex(value) if isinstance(value, str) and value.lower().startswith("0x") else float(value)
         if kind == "float": result = struct.unpack("f", struct.pack("f", result))[0]
     except OverflowError:
         raise AgError("floating-point overflow") from None
@@ -94,7 +99,9 @@ def convert_value(value, kind):
     if kind == "bool": return bool(value)
     if kind in REAL: return real_value(value, kind)
     if kind in SIGNED: return checked(int(value), kind)
-    if kind in INTEGRAL: return int(value) & LIMITS[kind][1]
+    if kind in INTEGRAL:
+        converted = int(value)
+        return converted & LIMITS[kind][1]
     return value
 
 
@@ -113,6 +120,7 @@ def arithmetic(op, a, b, kind):
     elif op in ("<<", ">>"):
         width = WIDTH[kind]
         if not 0 <= b < width: raise AgError(f"shift count must be in 0..{width-1}")
+        if op == "<<" and a < 0: raise AgError("left shift of negative value")
         result = a << b if op == "<<" else a >> b
     elif op in ("/", "%"):
         if b == 0: raise AgError("division by zero")

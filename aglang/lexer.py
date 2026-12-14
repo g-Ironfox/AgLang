@@ -16,9 +16,9 @@ class Token:
     col: int
 
 
-KEYWORDS = {"typedef", "enum", "switch", "case", "default", "do"}
+KEYWORDS = {"goto", "typedef", "enum", "switch", "case", "default", "do"}
 NUMBER = re.compile(
-    r"(?P<real>(?:(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)[fF]?)"
+    r"(?P<real>(?:0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?[0-9]+|(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)[fF]?)"
     r"|(?P<int>(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*)"
 )
 

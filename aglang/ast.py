@@ -13,6 +13,7 @@ class Expr:
     function_id: int | None = None
     numeric_target: str | None = None
     precision: str | None = None
+    binding: tuple | None = None
 
 
 @dataclass

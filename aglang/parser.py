@@ -8,6 +8,7 @@ from typing import Callable
 from .ast import Expr, Stmt
 from .checker import Checker
 from .errors import AgError
+from .flow import Instruction
 from .lexer import KEYWORDS, lex
 from .numeric import ALIASES, ASSIGNMENTS, NUMERIC, SPECIFIERS, checked, integer_literal, integer_type, real_value
 from .types import AgType
@@ -23,10 +24,19 @@ class Function:
     implementation: Callable[..., object] | None = None
     builtin: bool = False
     library: str | None = None
+    code: tuple[Instruction, ...] = ()
+
+
+class StructTable(dict):
+    """Keep declared tags separate from completed object layouts."""
+    def __init__(self):
+        super().__init__()
+        self.declared = set()
 
 
 class Parser:
     def __init__(self, source: str, modules=None, libraries=None):
+        self.structs = StructTable()
         self.ts = lex(source); self.i = 0; self.known_types = SPECIFIERS | ALIASES.keys() | {"bool", "float", "double", "void"}
         self.modules = modules or {}; self.included_modules = set()
         self.libraries = libraries or {}
@@ -36,7 +46,8 @@ class Parser:
         self.aliases = {key: AgType(name) for key, name in ALIASES.items()}
         self.enums = {}
         self.prototypes = {}
-        self.tags = set()
+        self.tags = {}
+        self.local_tags = None
         self.enum_tags = set()
         self.anon = 0
     @property
@@ -60,7 +71,7 @@ class Parser:
         found = False
         while self.accept("const"): found = True
         return found
-    def declarator(self, base=None, *, abstract=False, parameter=False):
+    def declarator(self, base=None, *, abstract=False, parameter=False, function=False):
         # Collect operators from the identifier out, then apply inside out.
         def operators():
             stars = []
@@ -71,6 +82,15 @@ class Parser:
                 self.take(")")
             else:
                 name, ops = None if abstract or (parameter and self.t.kind != "id") else self.name(), []
+            if function and self.t.kind == "(":
+                self.take("("); params = []
+                if self.t.value == "void" and self.ts[self.i+1].kind == ")": self.take()
+                elif self.t.kind != ")":
+                    while True:
+                        params.append(self.declarator(parameter=True))
+                        if not self.accept(","): break
+                self.take(")")
+                ops.append(("Function", params, False))
             while self.accept("["):
                 fixed = parameter and not ops and self.qualifier()
                 length = None if self.t.kind == "]" else self.expr()
@@ -81,7 +101,13 @@ class Parser:
 
         ty = base or self.base_type()
         name, ops = operators()
-        for kind, length, const in reversed(ops): ty = AgType(kind, ty, length, const)
+        if function:
+            if not ops or ops[0][0] != "Function": raise AgError("expected a function declarator")
+            params = ops.pop(0)[1]
+        for kind, length, const in reversed(ops):
+            if kind == "Function": raise AgError("function pointers are not supported")
+            ty = AgType(kind, ty, length, const)
+        if function: return ty, name, params
         return ty, name
 
     def base_type(self):
@@ -94,24 +120,23 @@ class Parser:
             return AgType(integer_type(parts), const=const)
         tag = self.take().kind if self.t.kind in ("struct", "enum") else None
         token = self.take("id"); n = token.value
-        if tag == "struct" and n not in self.tags: raise AgError(f"unknown struct {n}")
+        if tag == "struct":
+            if n not in self.tags:
+                self.export_name(n)
+                self.declare_tag(n)
+            return AgType(self.tags[n], const=self.qualifier() or const)
         if tag == "enum" and n not in self.enum_tags: raise AgError(f"unknown enum {n}")
         if n not in self.known_types: raise AgError(f"{token.line}:{token.col}: type {n} must be declared before use")
         ty = deepcopy(self.aliases[n]) if n in self.aliases else AgType(n)
         return ty.qualified() if self.qualifier() or const else ty
 
-    def typ(self):
-        ty = self.base_type()
-        while self.accept("*"): ty = AgType("Pointer", ty, const=self.qualifier())
-        return ty
     def program(self):
-        structs = {}
+        structs = self.structs
         text = AgType("Pointer", AgType("char", const=True))
         funcs = {
             "strlen": Function(0, "strlen", AgType("unsigned long"), ((text, "s"),), builtin=True),
             "strcmp": Function(1, "strcmp", AgType("int"), ((text, "a"), (text, "b")), builtin=True),
         }
-        self.structs = structs
         self.declarations(structs, funcs)
         for name in self.prototypes:
             if name not in funcs: raise AgError(f"function {name} declared but not defined")
@@ -165,7 +190,7 @@ class Parser:
                             element = element.element
                         if not isinstance(element, AgType) or element.name not in (self.known_types | NUMERIC) - {"void"}:
                             raise AgError(f"host structure {name} field {field} uses an undeclared type")
-                    structs[name] = dict(fields); self.known_types.add(name); self.tags.add(name)
+                    structs[name] = dict(fields); self.known_types.add(name); self.tags[name] = name
                 for name, function in self.modules[module].functions.items():
                     self.export_name(name)
                     if name in funcs or name in structs: raise AgError(f"duplicate declaration {name}")
@@ -177,25 +202,25 @@ class Parser:
                 self.typedef(); continue
             if self.tag_definition():
                 self.define_tag(); self.accept(";"); continue
-            rt = self.typ(); n = self.name()
+            rt, n, params = self.declarator(function=True)
             if self.library_stack and n == "main": raise AgError("library cannot define main")
-            self.take("("); params = []
-            if self.t.value == "void" and self.ts[self.i+1].kind == ")": self.take()
-            elif self.t.kind != ")":
-                while True:
-                    params.append(self.declarator(parameter=True))
-                    if not self.accept(","): break
-            self.take(")")
-            if n in funcs or n in self.known_types or n in self.enums: raise AgError(f"duplicate declaration {n}")
+            if n in self.known_types or n in self.enums or (n in funcs and (self.t.kind != ";" or funcs[n].body is None)):
+                raise AgError(f"duplicate declaration {n}")
             if self.t.kind == ";" or n in self.prototypes:
                 checker = Checker(structs, funcs)
-                signature = (rt, tuple(checker.parameter_type(t, []).qualified(False) for t, _ in params))
-                if self.prototypes.setdefault(n, signature) != signature:
-                    raise AgError(f"conflicting declaration for {n}")
+                def signature(result, arguments):
+                    if result.name != "void": result = checker.resolve(deepcopy(result), [], indirect=True)
+                    return result, tuple(checker.parameter_type(deepcopy(t), [], prototype=True).qualified(False)
+                                         for t, _ in arguments)
+                current = signature(rt, params)
+                previous = (signature(funcs[n].returns, funcs[n].params) if n in funcs
+                            else self.prototypes.setdefault(n, current))
+                if previous != current: raise AgError(f"conflicting declaration for {n}")
                 if self.accept(";"): continue
             if any(name is None for _, name in params): raise AgError("definition requires named parameters")
+            complete = set(structs)
             body = self.block()
-            body.value = (set(funcs) | set(self.prototypes) | {n}, set(structs))
+            body.value = (set(funcs) | set(self.prototypes) | {n}, complete)
             library = self.library_stack[-1] if self.library_stack else None
             funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body, library=library)
 
@@ -203,16 +228,30 @@ class Parser:
         return self.t.kind in ("struct", "enum") and (self.ts[self.i+1].kind == "{" or
             (self.ts[self.i+1].kind == "id" and self.ts[self.i+2].kind in ("{", ";")))
 
+    def declare_tag(self, name):
+        if name in self.enum_tags or (name in self.known_types and name not in self.tags):
+            raise AgError(f"conflicting tag {name}")
+        key = name
+        if self.local_tags is not None:
+            if name in self.local_tags: return self.tags[name]
+            self.local_tags.add(name)
+            self.anon += 1
+            key = f"@{name}.{self.anon}"
+            self.aliases[name] = AgType(key)
+        self.tags[name] = key
+        self.known_types.add(name)
+        self.structs.declared.add(key)
+        return key
+
     def define_tag(self):
         kind = self.take().kind
         if self.t.kind == "{":
             self.anon += 1
             name = f"@anonymous{self.anon}"
         else: name = self.name()
-        if name in self.structs or name in self.enum_tags or (name in self.known_types and name not in self.tags):
-            raise AgError(f"duplicate declaration {name}")
-        self.known_types.add(name)
         if kind == "enum":
+            if name in self.known_types: raise AgError(f"duplicate declaration {name}")
+            self.known_types.add(name)
             self.enum_tags.add(name); self.aliases[name] = AgType.int()
             self.take("{"); value = -1
             while True:
@@ -224,8 +263,9 @@ class Parser:
                 if not self.accept(",") or self.t.kind == "}": break
             self.take("}")
             return AgType.int()
-        self.tags.add(name)
+        name = self.declare_tag(name)
         if self.t.kind == ";": return AgType(name)
+        if name in self.structs: raise AgError(f"duplicate declaration {name}")
         self.take("{"); fields = {}
         while self.t.kind != "}":
             base = self.base_type()
@@ -233,7 +273,7 @@ class Parser:
                 ty, field = self.declarator(base)
                 element = ty
                 while element.name == "Array": element = element.element
-                if element.name in self.tags and element.name not in self.structs:
+                if element.name in self.structs.declared and element.name not in self.structs:
                     raise AgError(f"recursive value field {name}.{field} requires a pointer")
                 if field in fields: raise AgError(f"duplicate field {field}")
                 fields[field] = ty
@@ -244,11 +284,7 @@ class Parser:
 
     def typedef(self):
         if self.tag_definition(): base = self.define_tag()
-        else:
-            if self.t.kind == "struct" and self.ts[self.i+1].kind == "id":
-                name = self.ts[self.i+1].value
-                self.tags.add(name); self.known_types.add(name)
-            base = self.base_type()
+        else: base = self.base_type()
         while True:
             ty, name = self.declarator(base)
             if name in self.known_types and self.aliases.get(name, AgType(name)) != ty:
@@ -256,6 +292,7 @@ class Parser:
             self.aliases[name] = ty; self.known_types.add(name)
             if not self.accept(","): break
         self.take(";")
+        return base
 
     @staticmethod
     def export_name(name):
@@ -266,10 +303,12 @@ class Parser:
         }: raise AgError(f"invalid host export name {name}")
     def block(self):
         start = self.take("{"); out = []
+        saved_tags, self.local_tags = self.local_tags, set()
         outer = self.known_types, self.aliases, self.enums, self.tags, self.enum_tags
         self.known_types, self.aliases, self.enums, self.tags, self.enum_tags = (x.copy() for x in outer)
         while self.t.kind != "}": out.append(self.statement())
         self.known_types, self.aliases, self.enums, self.tags, self.enum_tags = outer
+        self.local_tags = saved_tags
         self.take("}"); return Stmt("block", children=out, line=start.line)
     def declaration(self, base=None):
         t = self.t
@@ -291,26 +330,32 @@ class Parser:
         t = self.t
         if self.t.kind == "{": return self.block()
         if self.accept("typedef"):
-            self.typedef(); return Stmt("empty", line=t.line)
+            base = self.typedef()
+            return Stmt("complete" if base.name in self.structs else "empty", base.name, line=t.line)
         if self.tag_definition():
             base = self.define_tag()
-            if self.accept(";"): return Stmt("empty", line=t.line)
-            result = self.declaration(base); self.take(";"); return result
+            marker = Stmt("complete" if base.name in self.structs else "empty", base.name, line=t.line)
+            if self.accept(";"): return marker
+            result = self.declaration(base); self.take(";")
+            return Stmt("decls", children=[marker, result], line=t.line)
         if self.accept("do"):
             body = self.statement(); self.take("while"); self.take("(")
             cond = self.expr(); self.take(")"); self.take(";")
             return Stmt("do", children=[cond, body], line=t.line)
+        if self.accept("goto"):
+            name = self.name(); self.take(";")
+            return Stmt("goto", name, line=t.line)
         if self.accept("switch"):
-            self.take("("); key = self.expr(); self.take(")"); self.take("{")
-            groups = []
-            while self.t.kind != "}":
-                if self.accept("case"): label = self.expr()
-                else: self.take("default"); label = None
-                self.take(":"); statements = []
-                while self.t.kind not in ("case", "default", "}"): statements.append(self.statement())
-                groups.append((label, statements))
-            self.take("}")
-            return Stmt("switch", groups, [key], t.line)
+            self.take("("); key = self.expr(); self.take(")")
+            return Stmt("switch", children=[key, self.statement()], line=t.line)
+        if t.kind in ("case", "default") or (t.kind == "id" and self.ts[self.i+1].kind == ":"):
+            if t.kind == "id": op, key = "label", self.name()
+            else:
+                op = "case"; self.take()
+                key = self.expr(self.CONDITIONAL) if t.kind == "case" else None
+            self.take(":")
+            child = Stmt("empty", line=t.line) if self.t.kind == "}" else self.statement()
+            return Stmt(op, key, [child], t.line)
         if self.is_type_start():
             result = self.declaration(); self.take(";"); return result
         if self.accept("if"):
@@ -397,7 +442,7 @@ class Parser:
         elif t.kind == "NULL": e = Expr("null", line=t.line)
         elif t.kind in ("alloc", "free"):
             self.take("(")
-            e = (Expr("alloc", self.typ(), line=t.line) if t.kind == "alloc"
+            e = (Expr("alloc", self.declarator(abstract=True)[0], line=t.line) if t.kind == "alloc"
                  else Expr("free", children=[self.expr(self.ASSIGN)], line=t.line))
             self.take(")")
         elif t.kind == "(":

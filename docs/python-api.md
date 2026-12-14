@@ -142,7 +142,9 @@ change both sides to `long` or `int64_t`. `AgType.integer(64)` denotes `long`,
 not `long long`. `AgType.integer(16, signed=False)` is `uint16_t`.
 `AgType.parse("const unsigned long long *")` preserves the exact C rank.
 Python integers must fit the target range at all VM and callback boundaries;
-only AgLang's own unsigned operations and conversions wrap.
+only AgLang's own unsigned operations and conversions wrap. The LP64 aliases
+`intptr_t`, `uintptr_t`, `intmax_t` and `uintmax_t` map to signed or unsigned
+`long`. `_Bool` aliases `bool`.
 
 | AgLang | Python declaration | Python value |
 | --- | --- | --- |
