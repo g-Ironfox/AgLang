@@ -176,6 +176,14 @@ class InterpreterTests(unittest.TestCase):
         self.assertIn('in main()', str(caught.exception))
         self.assertIn('line 1', str(caught.exception))
 
+    def test_package_entry_points(self):
+        from aglang.arena import Arena
+        from aglang_arena import Arena as StandaloneArena
+        self.assertIs(Arena, StandaloneArena)
+        result = subprocess.run([sys.executable, '-m', 'aglang', 'examples/basics/energy.ag'],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '70\n', ''))
+
     def test_cli(self):
         result = subprocess.run([sys.executable, str(ROOT / 'aglang.py'),
                                  str(ROOT / 'examples' / 'basics' / 'energy.ag')], capture_output=True, text=True)

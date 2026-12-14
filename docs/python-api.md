@@ -1,7 +1,7 @@
 # Embedding AgLang in Python
 
 Run the examples from the repository root with Python 3.10 or later. The core
-interpreter and [Arena helper](../aglang_arena.py) use the standard library.
+interpreter and [Arena helper](../aglang/arena.py) use the standard library.
 See the [language guide](language-design.md) for AgLang syntax.
 
 ## Choose an entry point
@@ -68,7 +68,7 @@ persistent total. The final call passes an empty input with count zero.
 
 ```python
 from aglang import AgRef, HostFunction, HostModule, AgType, compile
-from aglang_arena import Arena
+from aglang.arena import Arena
 
 
 def normalize(scores: AgRef | None, count: int) -> None:

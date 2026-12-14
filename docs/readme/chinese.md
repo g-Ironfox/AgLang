@@ -20,7 +20,7 @@ AgLang 致力于降低智能体决策逻辑的复杂度，使智能体演化更�
 需要 Python 3.10 或更高版本，无第三方依赖。在项目根目录运行：
 
 ```powershell
-python aglang.py examples/basics/energy.ag
+python -m aglang examples/basics/energy.ag
 ```
 
 源文件使用 `.ag` 后缀，入口强制为无参数、返回整数的 `int main()`。上述示例输出 `70`。
@@ -83,7 +83,7 @@ assert run(source, modules={"tools": tools}) == 42
 - `vm.alloc("T", count)` 分配并初始化指定数量的元素，默认一个。`vm.array("T", values)` 把非空列表复制到 VM。空输入可传 `None` 和长度 `0`，被调函数要先检查长度。
 - `ref.read()` 和 `ref.write(value)` 读写目标。`ref[i]` 读写元素，`ref.offset(i)` 和 `ref.field(name)` 返回引用。`len(ref)` 给出剩余元素数，`ref.type` 给出目标类型，`ref.valid` 检查引用是否仍然有效。
 - 只能在同一 VM 内使用类型匹配的有效引用。Python 用 `vm.free(ref)` 释放自己分配的基址，AgLang 用 `free(p)` 释放 `alloc(T)` 的结果。局部变量在作用域结束时失效，关闭 VM 后所有引用失效。
-- 可选工具 `from aglang_arena import Arena` 提供 `with Arena(vm) as frame`。退出时它会释放 `frame.alloc()` 和 `frame.array()` 创建的剩余对象，即使中途抛出异常也会清理。需要跨帧保留的数据直接用 `vm.alloc()` 分配。
+- 可选工具 `from aglang.arena import Arena` 提供 `with Arena(vm) as frame`。退出时它会释放 `frame.alloc()` 和 `frame.array()` 创建的剩余对象，即使中途抛出异常也会清理。需要跨帧保留的数据直接用 `vm.alloc()` 分配。
 
 ## 字符与文本
 
@@ -158,8 +158,8 @@ int main() {
 
 | 命令 | 用途 |
 | --- | --- |
-| `python aglang.py examples/basics/state.ag` | 结构体和数组值，输出 `70` |
-| `python aglang.py examples/basics/linked_list.ag` | 链表分配和释放，输出 `42` |
+| `python -m aglang examples/basics/state.ag` | 结构体和数组值，输出 `70` |
+| `python -m aglang examples/basics/linked_list.ag` | 链表分配和释放，输出 `42` |
 | `python -m examples.engine.engine_demo` | 连续三帧决策，到达位置零后充电 |
 | `python -m examples.memory.demo` | 双向共享缓冲区，累计结果为 `42` |
 | `python -m examples.react.react_demo` | 使用脚本模拟模型，查询开放时间和票价 |

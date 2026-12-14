@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from aglang import AgRef, HostFunction, HostModule, AgType, compile
-from aglang_arena import Arena
+from aglang.arena import Arena
 
 
 def normalize(scores: AgRef, count: int) -> None:

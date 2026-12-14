@@ -30,7 +30,7 @@ int main() {
 ```
 
 ```powershell
-python aglang.py examples/basics/energy.ag
+python -m aglang examples/basics/energy.ag
 ```
 
 The included example prints `70`. The interpreter checks the entire program
@@ -51,6 +51,16 @@ Python hosts use `AgProgram`, `AgVM`, and `AgType`. Build a signature with
 `AgType.parse("const Observation *")` or compose it from constructors such as
 `AgType.pointer(AgType.struct("Observation", const=True))`. See the
 [signature examples](docs/python-api.md#building-signatures).
+
+### Interpreter layout
+
+`python -m aglang` and `python aglang.py` use the same CLI. The public Python
+API remains available from `aglang`. Inside the package:
+
+- `compiler.py` coordinates `lexer.py`, `parser.py` and `checker.py` and exposes `AgProgram`.
+- `ast.py`, `types.py` and `numeric.py` define syntax nodes, types and shared arithmetic rules.
+- `interpreter.py` executes checked code. `vm.py` owns `AgVM` and `AgRef`; `memory.py` tracks storage and lifetimes.
+- `host.py` defines Python callback signatures. `arena.py` provides optional scoped cleanup.
 
 ### Type qualifiers
 
@@ -143,7 +153,7 @@ assert not value.valid
   `len(ref)`, `offset(i)`, `field(name)`, `type`, and `valid`. Reads of
   structures and arrays produce copies. Pointer fields remain references.
 - `vm.free(ref)` releases a Python allocation at its base. For scoped cleanup,
-  import `Arena` with `from aglang_arena import Arena` and use `with Arena(vm) as frame`.
+  import `Arena` with `from aglang.arena import Arena` and use `with Arena(vm) as frame`.
   On exit, the helper frees any `frame.alloc` and `frame.array` allocations still
   live, including when an exception occurs. You can free them early with `vm.free`. AgLang `free`
   releases only AgLang `alloc` objects. Closing the VM invalidates every reference.
@@ -186,10 +196,10 @@ python -m examples.llm.aglang_llm examples/llm/llm.ag
 ```
 
 This entry point registers `llm` explicitly. Running the same example with
-`python aglang.py examples/llm/llm.ag` does not register it and reports
+`python -m aglang examples/llm/llm.ag` does not register it and reports
 `unknown host module llm`. Use `--base-url` on the LLM entry point to select
 another OpenAI-compatible endpoint. The key is read from the environment,
-not a command-line argument. Ordinary programs still use `python aglang.py`.
+not a command-line argument. Ordinary programs still use `python -m aglang`.
 
 For Python embedding, register the module explicitly:
 
@@ -243,7 +253,7 @@ the LLM example.
 
 The [linked-list example](examples/basics/linked_list.ag) builds and frees a list
 using `Node *`, `->`, `alloc(Node)`, and `free`. Run it with
-`python aglang.py examples/basics/linked_list.ag`; it prints `42`. Pointers refer
+`python -m aglang examples/basics/linked_list.ag`; it prints `42`. Pointers refer
 only to AgLang-managed storage. Python can access them through `AgRef`.
 
 From the repository root:

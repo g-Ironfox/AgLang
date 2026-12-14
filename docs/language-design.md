@@ -166,7 +166,7 @@ Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write t
 
 Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Each VM owns its heap. `run()` and `program.function()` create a temporary VM per invocation. The latter rejects pointers anywhere in its public signature. `vm.function()` and typed host callbacks exchange pointers as `AgRef` and `NULL` as `None`, including inside aggregate values. Each reference must belong to the same live VM and match the declared target type.
 
-A Python allocation lives until `vm.free()` or VM shutdown. The optional `aglang_arena.Arena` helper tracks ordinary Python allocations and calls `vm.free()` on any still live at scope exit. AgLang can free only its own heap allocations. Exiting a VM releases all remaining allocations. Each invocation has a fresh execution budget and shares the VM's live storage budget. Errors do not roll back writes or automatically release persistent allocations.
+A Python allocation lives until `vm.free()` or VM shutdown. The optional `aglang.arena.Arena` helper tracks ordinary Python allocations and calls `vm.free()` on any still live at scope exit. AgLang can free only its own heap allocations. Exiting a VM releases all remaining allocations. Each invocation has a fresh execution budget and shares the VM's live storage budget. Errors do not roll back writes or automatically release persistent allocations.
 
 ### Pointer lifetime example
 
