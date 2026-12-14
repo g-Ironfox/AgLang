@@ -123,7 +123,7 @@ class InterpreterTests(unittest.TestCase):
             'int main() { return 9223372036854775808; }',
             'int main() { return 1; } /* unterminated',
             'int main() { str a = "\\q"; return 0; }',
-            'int main() { 1 + 2; return 0; }',
+            'int main() { 1 + true; return 0; }',
         ]
         for program in programs:
             with self.subTest(program=program), self.assertRaises(AgError): run(program)

@@ -192,7 +192,7 @@ total += step;
 const int limit = 10;
 ```
 
-`const` prevents reassignment. Plain C-style locals are mutable. Assignment requires exactly the declared type. Assignment is a statement, not an expression.
+`const` prevents reassignment. Plain C-style locals are mutable. Assignment checks the destination type and yields the stored value after conversion.
 
 ```c
 const int limit = 10;
@@ -323,7 +323,7 @@ int main() {
 ```
 
 Each explicit dimension must evaluate to 1 through 1,000,000 at compile time.
-Integer and character literals, parentheses, unary minus, `+`, `-`, `*`, `/`,
+Integer and character literals, parentheses, unary `+`, `-`, `~`, bitwise operators, shifts, `+`, `-`, `*`, `/`,
 `%` and `sizeof` are allowed. For example, `int b[sizeof(a) / sizeof(a[0])]`
 has the same element count as a local array `a`. Overflow and division by zero
 in bounds are compile-time errors. Only the outer bound can be inferred.
@@ -417,7 +417,33 @@ Numeric escapes must fit in one byte. Raw line breaks in literals are invalid.
 
 ## Expressions and operators
 
-Expressions produce typed values. Operands, function arguments, and literal elements or fields are evaluated left to right in source order, except for short-circuit Boolean operators. A runtime error stops evaluation immediately.
+Expressions produce typed values. Operands, function arguments, and literal elements or fields are evaluated left to right in source order, except that `&&`, `||`, and `?:` evaluate only the operands they need. A runtime error stops evaluation immediately.
+
+### Assignment and updates
+
+Any expression may be used as a statement. Its value is discarded. Assignment
+computes the destination once before evaluating the right operand. Compound
+assignment also reads the old value before evaluating the right operand.
+Prefix updates yield the stored value and postfix updates yield the old value.
+These results cannot themselves be assigned to. A `char` write retains the
+low eight bits. Pointer updates move by elements and enforce buffer bounds.
+
+```c
+int a[] = {10, 20};
+int *p = a;
+int first = *p++;       // 10, p now points to a[1]
+int old = (*p)++;       // 20, a[1] is now 21
+int total = old = *p;   // both variables are now 21
+int i = 0;
+a[i++] += total;        // a[0] is now 31 and i is 1
+int max = a[0] > a[1] ? a[0] : a[1];
+```
+
+The conditional operator requires a `bool` condition. Both arms are checked,
+but only the selected arm runs. The comma operator evaluates the left side,
+discards its value and yields the right side. Use parentheses inside an
+argument or initializer, as in `f((i++, i), x)`. `sizeof` checks its operand
+without performing any updates.
 
 ### Precedence
 
@@ -425,20 +451,27 @@ The following table lists operators from highest to lowest precedence:
 
 | Level | Operators | Operands |
 | --- | --- | --- |
-| Postfix | `f(...)`, `.field`, `->field`, `[index]` | Function call, field access, pointer field access, array indexing |
-| Unary | `sizeof`, `!`, `-`, `&`, `*` | Size, Boolean negation, integer negation, address of a mutable location, pointer dereference |
+| Postfix | `f(...)`, `.field`, `->field`, `[index]`, `++`, `--` | Calls, fields, indexing and postfix updates |
+| Unary | `sizeof`, `!`, `+`, `-`, `~`, `&`, `*`, `++`, `--` | Size, negation, sign, complement, address, dereference and prefix updates |
 | Multiplicative | `*`, `/`, `%` | Two `int` values |
 | Additive | `+`, `-` | Integer arithmetic, pointer offsets and differences |
+| Shift | `<<`, `>>` | Integer and a shift count from 0 to 63 |
 | Ordering | `<`, `<=`, `>`, `>=` | Two `int` values |
 | Equality | `==`, `!=` | Matching comparable types |
+| Bitwise AND | `&` | Integers |
+| Bitwise XOR | `^` | Integers |
+| Bitwise OR | `\|` | Integers |
 | Logical AND | `&&` | Two `bool` values |
 | Logical OR | `||` | Two `bool` values |
+| Conditional | `? :` | Boolean condition and two compatible expressions |
+| Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `&=`, `^=`, `\|=` | Writable destination and value |
+| Comma | `,` | Two expressions |
 
-Binary operators at the same level associate left to right; unary operators associate right to left. Parentheses override precedence. Comparisons are not chained: write `low < value && value < high`, not `low < value < high`.
+Prefix, conditional and assignment operators associate right to left. Other binary operators associate left to right. Parentheses override precedence. Comparisons are not chained: write `low < value && value < high`, not `low < value < high`.
 
 ### Checked arithmetic
 
-Integer arithmetic never silently wraps. Addition, subtraction, multiplication, and unary negation fail at runtime if the result is outside the `int` range.
+Left shift checks for signed 64-bit overflow. Right shift preserves the sign. Integer arithmetic never silently wraps. Addition, subtraction, multiplication, and unary negation fail at runtime if the result is outside the `int` range.
 
 Integer division truncates toward zero. Remainder follows that division rule:
 

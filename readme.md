@@ -40,7 +40,8 @@ and file errors go to stderr and exit with status 1. Invalid command-line
 arguments exit with status 2.
 
 The implementation supports C-style declarations, arrays, structures, functions,
-lexical scopes, `if`/`while`/`for`, `break`/`continue`, compound assignments,
+lexical scopes, `if`/`while`/`for`, `break`/`continue`, assignment expressions,
+prefix and postfix updates, `?:`, comma expressions, bitwise operators,
 typed pointers, checked 64-bit arithmetic, `sizeof`, `strlen`, and `strcmp`. External host
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.

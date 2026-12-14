@@ -35,6 +35,10 @@ class Token:
     col: int
 
 
+INTEGER_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "^", "|"}
+ASSIGNMENTS = {"="} | {op + "=" for op in INTEGER_OPS}
+
+
 def lex(source: str) -> list[Token]:
     if source.startswith("\ufeff"):
         source = source[1:]
@@ -42,7 +46,7 @@ def lex(source: str) -> list[Token]:
     i = 0
     line = col = 1
     two = {"==", "!=", "<=", ">=", "&&", "||", "++", "--",
-           "+=", "-=", "*=", "/=", "%=", "->"}
+           "<<", ">>", "->"} | {op for op in ASSIGNMENTS if len(op) == 2}
     while i < len(source):
         c = source[i]
         if c.isspace():
@@ -117,11 +121,14 @@ def lex(source: str) -> list[Token]:
             j = i
             while i < len(source) and source[i] in "0123456789": i += 1; col += 1
             tokens.append(Token("int", source[j:i], ln, cl)); continue
+        if source[i:i+3] in ("<<=", ">>="):
+            op = source[i:i+3]
+            tokens.append(Token(op, op, ln, cl)); i += 3; col += 3; continue
         op = source[i:i+2]
         # 处理长度为二的运算符
         if op in two: tokens.append(Token(op, op, ln, cl)); i += 2; col += 2; continue
         # 处理长度为一的符号
-        if c in "{}()[];,:.+-*/%!<>& =":
+        if c in "{}()[];,:?.+-*/%!<>&|^~ =":
             if c != " ": tokens.append(Token(c, c, ln, cl))
             i += 1; col += 1; continue
         raise AgError(f"{ln}:{cl}: invalid character {c!r}")
@@ -136,6 +143,7 @@ class Expr:
     children: list[Expr] | None = None
     line: int = 1
     function_id: int | None = None
+    byte_target: bool = False
 
 
 @dataclass
@@ -298,35 +306,20 @@ class Parser:
         if self.accept("const"): mutable = False
         typ, name = self.declarator()
         if self.accept("="):
-            initializer = self.initializer() if self.t.kind == "{" else self.expr()
+            initializer = self.initializer() if self.t.kind == "{" else self.expr(self.ASSIGN)
         elif typ.name == "Array" and typ.length is not None:
             initializer = Expr("list", children=[], line=t.line)
         else:
             raise AgError(f"{self.t.line}:{self.t.col}: declarations require an initializer")
         return Stmt("decl", (name, typ, mutable), [initializer], t.line)
-    def simple_statement(self, semicolon=True):
-        if self.t.kind == "const" or self.is_type_start():
-            result = self.declaration()
-        elif self.t.kind in ("++", "--"):
-            t = self.take(); target = self.expr(7)
-            result = Stmt("update", (target, t.kind), line=t.line)
-        else:
-            t = self.t; e = self.expr()
-            if self.t.kind in ("=", "+=", "-=", "*=", "/=", "%="):
-                op = self.take().kind; rhs = self.expr()
-                result = Stmt("assign", e, [rhs], t.line) if op == "=" else Stmt("compound", (e, op), [rhs], t.line)
-            elif self.t.kind in ("++", "--"):
-                op = self.take().kind
-                result = Stmt("update", (e, op), line=t.line)
-            elif e.op in ("call", "free", "alloc"):
-                result = Stmt("expr", children=[e], line=t.line)
-            else:
-                raise AgError(f"{t.line}:{t.col}: expression is not a statement")
-        if semicolon: self.take(";")
-        return result
+    def expression_statement(self):
+        if self.t.kind == ";": return Stmt("empty", line=self.t.line)
+        e = self.expr()
+        return Stmt("expr", children=[e], line=e.line)
+
     def statement(self):
         t = self.t
-        if self.accept("{"): self.i -= 1; return self.block()
+        if self.t.kind == "{": return self.block()
         if self.t.kind == "const" or self.is_type_start():
             result = self.declaration(); self.take(";"); return result
         if self.accept("if"):
@@ -338,11 +331,12 @@ class Parser:
             self.take("("); cond = self.expr(); self.take(")"); return Stmt("while", children=[cond, self.statement()], line=t.line)
         if self.accept("for"):
             self.take("(")
-            init = None if self.t.kind == ";" else self.simple_statement(False)
+            if self.t.kind == "const" or self.is_type_start(): init = self.declaration()
+            else: init = None if self.t.kind == ";" else self.expression_statement()
             self.take(";")
             cond = None if self.t.kind == ";" else self.expr()
             self.take(";")
-            post = None if self.t.kind == ")" else self.simple_statement(False)
+            post = None if self.t.kind == ")" else self.expression_statement()
             self.take(")")
             return Stmt("for", children=[init, cond, post, self.statement()], line=t.line)
         if self.accept("break"):
@@ -351,15 +345,29 @@ class Parser:
             self.take(";"); return Stmt("continue", line=t.line)
         if self.accept("return"):
             e = None if self.t.kind == ";" else self.expr(); self.take(";"); return Stmt("return", children=[e], line=t.line)
-        return self.simple_statement()
-    PRE = {"||":1,"&&":2,"==":3,"!=":3,"<":4,"<=":4,">":4,">=":4,"+":5,"-":5,"*":6,"/":6,"%":6}
+        result = self.expression_statement()
+        self.take(";")
+        return result
+
+    # Higher numbers bind more tightly. Arguments and initializers start at
+    # assignment precedence so their separating commas stay with the caller.
+    ASSIGN = 2
+    CONDITIONAL = 3
+    PREFIX = 14
+    PRE = {
+        ",": 1, **dict.fromkeys(ASSIGNMENTS, ASSIGN), "?": CONDITIONAL,
+        "||": 4, "&&": 5, "|": 6, "^": 7, "&": 8, "==": 9, "!=": 9,
+        "<": 10, "<=": 10, ">": 10, ">=": 10, "<<": 11, ">>": 11,
+        "+": 12, "-": 12, "*": 13, "/": 13, "%": 13,
+    }
+
     def initializer(self):
         start = self.take("{")
         if self.t.kind == ".":
             pairs = []
             while True:
                 self.take("."); key = self.name(); self.take("=")
-                value = self.initializer() if self.t.kind == "{" else self.expr()
+                value = self.initializer() if self.t.kind == "{" else self.expr(self.ASSIGN)
                 pairs.append((key, value))
                 if not self.accept(",") or self.t.kind == "}": break
             self.take("}")
@@ -372,7 +380,7 @@ class Parser:
                     indices.append(self.expr())
                     self.take("]")
                 if indices: self.take("=")
-                item = self.initializer() if self.t.kind == "{" else self.expr()
+                item = self.initializer() if self.t.kind == "{" else self.expr(self.ASSIGN)
                 items.append(Expr("designated", indices, [item], item.line) if indices else item)
                 if not self.accept(",") or self.t.kind == "}": break
         self.take("}")
@@ -381,9 +389,11 @@ class Parser:
         t = self.take()
         if t.kind == "-" and self.t.kind == "int" and self.t.value.lstrip("0") == "9223372036854775808":
             self.take(); e = Expr("literal", -9223372036854775808, line=t.line)
-        elif t.kind in ("!", "-"): e = Expr("unary", t.kind, [self.expr(7)], t.line)
+        elif t.kind in ("++", "--"):
+            e = Expr("prefix", t.kind, [self.expr(self.PREFIX)], t.line)
+        elif t.kind in ("!", "-", "+", "~"): e = Expr("unary", t.kind, [self.expr(self.PREFIX)], t.line)
         elif t.kind in ("&", "*"):
-            e = Expr("address" if t.kind == "&" else "deref", children=[self.expr(7)], line=t.line)
+            e = Expr("address" if t.kind == "&" else "deref", children=[self.expr(self.PREFIX)], line=t.line)
         elif t.kind == "sizeof":
             if self.t.kind == "(" and self.ts[self.i + 1].value in self.known_types and self.ts[self.i + 1].kind == "id":
                 self.take("(")
@@ -391,12 +401,12 @@ class Parser:
                 self.take(")")
                 e = Expr("sizeof", ty, line=t.line)
             else:
-                e = Expr("sizeof", children=[self.expr(7)], line=t.line)
+                e = Expr("sizeof", children=[self.expr(self.PREFIX)], line=t.line)
         elif t.kind == "NULL": e = Expr("null", line=t.line)
         elif t.kind in ("alloc", "free"):
             self.take("(")
             e = (Expr("alloc", self.typ(), line=t.line) if t.kind == "alloc"
-                 else Expr("free", children=[self.expr()], line=t.line))
+                 else Expr("free", children=[self.expr(self.ASSIGN)], line=t.line))
             self.take(")")
         elif t.kind == "(":
             if self.is_type_start():
@@ -418,11 +428,11 @@ class Parser:
             e = Expr("name", t.value, line=t.line)
         else: raise AgError(f"{t.line}:{t.col}: expected expression")
         while True:
-            if self.t.kind == "(" and 8 >= minp:
-                self.take(); args=[]
+            if self.accept("("):
+                args = []
                 if self.t.kind != ")":
                     while True:
-                        args.append(self.expr())
+                        args.append(self.expr(self.ASSIGN))
                         if not self.accept(","): break
                 self.take(")"); e = Expr("call", e, args, e.line); continue
             if self.accept("."):
@@ -431,9 +441,23 @@ class Parser:
                 e = Expr("field", self.name(), [Expr("deref", children=[e], line=e.line)], e.line); continue
             if self.accept("["):
                 idx=self.expr(); self.take("]"); e=Expr("index", children=[e,idx], line=e.line); continue
-            p = self.PRE.get(self.t.kind, 0)
-            if p < minp: break
-            op=self.take().kind; right=self.expr(p+1); e=Expr("binary", op, [e,right], e.line)
+            if self.t.kind in ("++", "--"):
+                op = self.take()
+                e = Expr("postfix", op.kind, [e], op.line)
+                continue
+            prec = self.PRE.get(self.t.kind, 0)
+            if prec < minp: break
+            op = self.take()
+            if op.kind == "?":
+                yes = self.expr()
+                self.take(":")
+                no = self.expr(self.CONDITIONAL)
+                e = Expr("conditional", children=[e, yes, no], line=op.line)
+            elif op.kind in ASSIGNMENTS:
+                e = Expr("assign", op.kind, [e, self.expr(prec)], op.line)
+            else:
+                kind = "comma" if op.kind == "," else "binary"
+                e = Expr(kind, op.kind, [e, self.expr(prec + 1)], op.line)
         return e
 
 
@@ -687,13 +711,20 @@ class Interpreter:
         if e.op == "call":
             if e.function_id is None: raise AgError("unbound function call")
             return self.call(e.function_id,[self.eval(x,env) for x in e.children])
+        if e.op in ("assign", "prefix", "postfix"): return self.write_expression(e, env)
+        if e.op == "comma":
+            self.eval(e.children[0], env)
+            return self.eval(e.children[1], env)
+        if e.op == "conditional":
+            cond, yes, no = e.children
+            return self.eval(yes if self.require_bool(self.eval(cond, env)) else no, env)
         if e.op == "unary":
             v=self.eval(e.children[0],env)
             if e.value == "!":
                 if not isinstance(v,bool): raise AgError("! expects bool")
                 return not v
             if not isinstance(v,int) or isinstance(v,bool): raise AgError("unary - expects int")
-            return self.checked(-v)
+            return self.integer_unary(e.value, v)
         if e.op == "binary":
             a=self.eval(e.children[0],env); op=e.value
             if op=="&&":
@@ -716,11 +747,23 @@ class Interpreter:
                 return a.offset(b if op == "+" else -b, arithmetic=True)
             if a is None or b is None: raise AgError("null pointer arithmetic")
             if not isinstance(a,int) or isinstance(a,bool) or not isinstance(b,int) or isinstance(b,bool): raise AgError(f"{op} expects int operands")
-            if op in ("+", "-", "*", "/", "%"): return self.arithmetic(op, a, b)
+            if op in INTEGER_OPS: return self.arithmetic(op, a, b)
             return {"<":lambda:a<b,"<=":lambda:a<=b,">":lambda:a>b,">=":lambda:a>=b}[op]()
         raise AgError(f"unsupported expression {e.op}")
     @staticmethod
+    def integer_unary(op, value):
+        if op == "+": return value
+        if op == "~": return ~value
+        return Interpreter.checked(-value)
+
+    @staticmethod
     def arithmetic(op, a, b):
+        if op == "&": return a & b
+        if op == "^": return a ^ b
+        if op == "|": return a | b
+        if op in ("<<", ">>"):
+            if not 0 <= b < 64: raise AgError("shift count must be in 0..63")
+            return Interpreter.checked(a << b) if op == "<<" else a >> b
         if op=="+": return Interpreter.checked(a+b)
         if op=="-": return Interpreter.checked(a-b)
         if op=="*": return Interpreter.checked(a*b)
@@ -798,15 +841,26 @@ class Interpreter:
         if delta: self.vm._memory.charge(cell, delta)
         if buffer: cell.value[location.path[0]] = value
         else: cell.value = value
-    def update_lvalue(self, target, op, env, narrow):
-        location = self.location(target, env)
-        value = self.load(location)
-        if isinstance(value, Location):
-            self.store(location, value.offset(1 if op == "++" else -1, arithmetic=True))
-            return
-        if value is None: raise AgError("null pointer arithmetic")
-        result = self.checked(value + (1 if op == "++" else -1))
-        self.store(location, result & 255 if narrow else result)
+    def write_expression(self, e, env):
+        # Resolve the destination once, even if the index or pointer has effects.
+        location = self.location(e.children[0], env)
+        if e.value == "=":
+            value = self.eval(e.children[1], env)
+        else:
+            old = self.load(location)
+            if e.op == "assign":
+                op, rhs = e.value[:-1], self.eval(e.children[1], env)
+            else:
+                op, rhs = e.value[0], 1
+            if old is None: raise AgError("null pointer arithmetic")
+            if isinstance(old, Location):
+                value = old.offset(rhs if op == "+" else -rhs, arithmetic=True)
+            else:
+                value = self.arithmetic(op, old, rhs)
+                if e.byte_target: value &= 255
+        self.store(location, value)
+        return old if e.op == "postfix" else value
+
     def exec_scope(self, s, env):
         env.append({})
         try: self.exec(s, env)
@@ -823,22 +877,7 @@ class Interpreter:
             self.check_value(ty,v)
             if any(name in scope for scope in env): raise AgError(f"duplicate or shadowed name {name}")
             env[-1][name]=Cell(v)
-        elif s.op=="assign":
-            value = self.eval(s.children[0], env)
-            self.store(self.location(s.value, env), value)
-        elif s.op in ("compound", "char_compound"):
-            target, op = s.value
-            location = self.location(target, env)
-            left = self.load(location); right = self.eval(s.children[0], env)
-            if isinstance(left, Location):
-                self.store(location, left.offset(right if op == "+=" else -right, arithmetic=True))
-                return
-            if left is None: raise AgError("null pointer arithmetic")
-            arithmetic = {"+=":"+", "-=":"-", "*=":"*", "/=":"/", "%=":"%"}[op]
-            result = self.eval_inner(Expr("binary", arithmetic, [Expr("literal", left), Expr("literal", right)], s.line), env)
-            self.store(location, result & 255 if s.op == "char_compound" else result)
-        elif s.op in ("update", "char_update"):
-            target, op = s.value; self.update_lvalue(target, op, env, s.op == "char_update")
+        elif s.op == "empty": return
         elif s.op=="expr": self.eval(s.children[0],env)
         elif s.op=="return": raise Return(None if s.children[0] is None else self.eval(s.children[0],env))
         elif s.op=="if":
@@ -940,9 +979,9 @@ class Checker:
         self.line = e.line
         if e.op == "sizeof": self.expr(e, env)
         if e.op == "literal" and type(e.value) is int: return e.value
-        if e.op == "unary" and e.value == "-":
-            return Interpreter.checked(-self.constant(e.children[0], env))
-        if e.op == "binary" and e.value in ("+", "-", "*", "/", "%"):
+        if e.op == "unary" and e.value in ("+", "-", "~"):
+            return Interpreter.integer_unary(e.value, self.constant(e.children[0], env))
+        if e.op == "binary" and e.value in INTEGER_OPS:
             return Interpreter.arithmetic(e.value, *(self.constant(x, env) for x in e.children))
         raise AgError("expected an integer constant expression")
 
@@ -1035,32 +1074,14 @@ class Checker:
             s.value = (n, t, mutable)
             if any(n in scope for scope in env) or n in self.funcs or n in self.structs: raise AgError(f"line {s.line}: duplicate or shadowed name {n}")
             env[-1][n]=(t,s.value[2])
-        elif s.op=="assign":
-            target = s.value; target_type = self.lvalue(target, env, s.line)
-            if target_type.name == "Array": raise AgError("arrays cannot be assigned")
-            self.same(target_type, self.expr_expected(s.children[0], target_type, env), s.line)
-        elif s.op=="compound":
-            target, op = s.value; target_type = self.lvalue(target, env, s.line)
-            if target_type.name == "char": s.op = "char_compound"
-            if target_type.name != "Pointer" or op not in ("+=", "-="):
-                self.same(Type("int"), target_type, s.line)
-            self.same(Type("int"), self.expr(s.children[0], env), s.line)
-        elif s.op=="update":
-            target, _ = s.value
-            kind = self.lvalue(target, env, s.line).name
-            if kind == "char": s.op = "char_update"
-            elif kind not in ("int", "Pointer"):
-                raise AgError("update requires int or pointer")
+        elif s.op == "empty": return
         elif s.op=="expr": self.expr(s.children[0],env)
         elif s.op=="return":
             result = s.children[0]
             actual=Type("void") if result is None else self.expr_expected(result, rt, env)
             if rt.name == "void" and result is not None: raise AgError(f"line {s.line}: void return must not have a value")
-            if result is not None and result.op in ("address", "decay"):
-                target = result.children[0]
-                while target.op in ("field", "index"): target = target.children[0]
-                if target.op == "compound_literal": raise AgError("cannot return address of local compound literal")
-                if target.op == "name": raise AgError(f"line {s.line}: cannot return address of local {target.value}")
+            if rt.name == "Pointer" and result is not None:
+                self.check_return_address(result)
             self.same(rt,actual,s.line)
         elif s.op=="if":
             self.same(Type("bool"), self.expr(s.children[0], env), s.line)
@@ -1083,6 +1104,17 @@ class Checker:
             env.pop()
         elif s.op in ("break", "continue"):
             if self.loop_depth == 0: raise AgError(f"line {s.line}: {s.op} outside loop")
+    def check_return_address(self, e):
+        if e.op == "conditional":
+            for branch in e.children[1:]: self.check_return_address(branch)
+        elif e.op == "comma" or (e.op == "assign" and e.value == "="):
+            self.check_return_address(e.children[1])
+        elif e.op in ("address", "decay"):
+            target = e.children[0]
+            while target.op in ("field", "index"): target = target.children[0]
+            if target.op == "compound_literal": raise AgError("cannot return address of local compound literal")
+            if target.op == "name": raise AgError(f"line {e.line}: cannot return address of local {target.value}")
+
     def same(self,a,b,line):
         if a.name == "int" and b.name == "char": return
         if a.name == "Pointer" and b.name == "Null": return
@@ -1162,7 +1194,7 @@ class Checker:
         if expected.name == "Array": return self.array_initializer(e, expected, env)
         actual = self.converted(e, env) if expected.name == "Pointer" else self.expr(e, env)
         if expected.name == "char" and actual.name == "int":
-            child = Expr(e.op, e.value, e.children, e.line, e.function_id)
+            child = replace(e)
             e.op, e.children, e.value = "narrow", [child], None
             return expected
         return actual
@@ -1171,7 +1203,7 @@ class Checker:
         ty = self.expr(e, env)
         if ty.name != "Array": return ty
         self.lvalue(e, env, e.line, address=True)
-        base = Expr(e.op, e.value, e.children, e.line, e.function_id)
+        base = replace(e)
         e.op, e.value, e.children = "decay", ty.length, [base]
         return Type("Pointer", ty.element)
 
@@ -1281,6 +1313,31 @@ class Checker:
                 self.same(expected,self.expr_expected(argument,expected,env),e.line)
             e.function_id = function.id
             return rt
+        if e.op in ("assign", "prefix", "postfix"):
+            target = self.lvalue(e.children[0], env, e.line)
+            if target.name == "Array": raise AgError("arrays cannot be assigned")
+            if e.value == "=":
+                self.same(target, self.expr_expected(e.children[1], target, env), e.line)
+            else:
+                if target.name == "Pointer":
+                    if e.value not in ("++", "--", "+=", "-="):
+                        raise AgError("invalid pointer update")
+                else:
+                    self.same(Type("int"), target, e.line)
+                if e.op == "assign": self.same(Type("int"), self.expr(e.children[1], env), e.line)
+                e.byte_target = target.name == "char"
+            return target
+        if e.op == "comma":
+            self.expr(e.children[0], env)
+            return self.converted(e.children[1], env)
+        if e.op == "conditional":
+            cond, yes, no = e.children
+            self.same(Type("bool"), self.expr(cond, env), e.line)
+            a, b = self.converted(yes, env), self.converted(no, env)
+            if a.name in ("int", "char") and b.name in ("int", "char"): return Type("int")
+            if a.name == "Null": a, b = b, a
+            self.same(a, b, e.line)
+            return a
         if e.op=="unary":
             t=self.expr(e.children[0],env); want=Type("bool") if e.value=="!" else Type("int"); self.same(want,t,e.line); return want
         if e.op=="binary":
