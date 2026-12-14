@@ -70,7 +70,8 @@ class ArrayTests(unittest.TestCase):
             return p.offset(1)
         ptr = AgType('Pointer', AgType('int'))
         host = HostModule({}, {'mutate': HostFunction((ptr,), ptr, mutate)})
-        self.assertEqual(run('''import api; int main() {
+        self.assertEqual(run('''#include <api.h>
+            int main() {
             int a[3]; int *p = mutate(a + 1);
             if (p != &a[2]) { return 0; }
             return a[2];
@@ -194,7 +195,7 @@ class ArrayTests(unittest.TestCase):
             rows[1] = [40, 2]
         row = AgType('Array', AgType('int'), 2)
         host = HostModule({}, {'fill': HostFunction((AgType('Pointer', row),), AgType('void'), fill)})
-        program = compile('''import api;
+        program = compile('''#include <api.h>
             int total(int (*p)[2]) { fill(p); return p[1][0] + p[1][1]; }
             int main() { return total((int[][2]){0, 0, 0}); }
         ''', modules={'api': host})

@@ -93,7 +93,7 @@ class QualifierTests(unittest.TestCase):
             'inspect': HostFunction((text,), AgType('void'), seen.append),
             'strip': HostFunction((text,), output, lambda p: p),
         })
-        program = compile('''import api;
+        program = compile('''#include <api.h>
             void read(char *p) { inspect(p); }
             void bad(char *p) { strip(p); }
         ''', modules={'api': host})

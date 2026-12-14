@@ -24,7 +24,7 @@ python aglang.py examples/basics/energy.ag
 ```
 
 源文件使用 `.ag` 后缀，入口强制为无参数、返回整数的 `int main()`。上述示例输出 `70`。
-环境状态和动作通过显式注入并导入的宿主函数取得，不从 `main` 参数传入；宿主负责调度，
+环境状态和动作通过宿主注册并由 `#include` 引入的函数取得，不从 `main` 参数传入；宿主负责调度，
 并在多次执行之间保存状态。结构体和数组仍可用于普通函数以及类型化宿主函数调用，
 但不会跨越 `main` 的入口边界。
 
@@ -60,6 +60,10 @@ assert not total.valid
 
 Python 用 `HostFunction` 声明参数类型、返回类型和实现，再用 `HostModule` 公开函数。AgLang 源码必须显式 `import` 对应模块。下面的回调在局部变量有效时修改它。
 
+Python 注册模块时使用 `modules={"tools": tools}`，键名不带 `.h`。AgLang 在文件顶层单独写一行 `#include <tools.h>`，末尾不加分号。重复包含只生效一次。编译器不读取磁盘文件。
+
+`compile` 和 `run` 还接受 `libraries={"utils": 源码字符串}`，通过 `#include "utils.h"` 引入 AgLang 库。库可以定义结构体和函数，也可以包含其他库或宿主模块，但不能定义 `main`。按需加载，重复引用自动去重，循环引用会报错。
+
 ```python
 from aglang import HostFunction, HostModule, AgType, run
 
@@ -68,7 +72,7 @@ def increment(ref):
 
 ptr = AgType.parse("int *")
 tools = HostModule({}, {"increment": HostFunction((ptr,), AgType.void(), increment)})
-source = "import tools; int main() { int n = 41; increment(&n); return n; }"
+source = "#include <tools.h>\nint main() { int n = 41; increment(&n); return n; }"
 assert run(source, modules={"tools": tools}) == 42
 ```
 

@@ -37,7 +37,8 @@ class ExpressionTests(unittest.TestCase):
             return v
         t = AgType('int')
         host = HostModule({}, {'mark': HostFunction((t,), t, mark)})
-        self.assertEqual(run('''import api; int main() {
+        self.assertEqual(run('''#include <api.h>
+            int main() {
             int a[] = {1, 20};
             int i = 0;
             a[mark(i++)] = mark(10);

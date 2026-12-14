@@ -1,4 +1,4 @@
-import tools;
+#include <tools.h>
 
 struct State {
     int total;

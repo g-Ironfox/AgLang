@@ -31,10 +31,38 @@ A value-only entry can use pointers internally and call typed Python callbacks.
 array elements. For example, a structure with an `int *` field requires an
 explicit VM even when a particular instance contains `NULL`.
 
+## Virtual headers
+
+Register `modules={"tools": tools}` in Python and write `#include <tools.h>`
+on its own line in AgLang, without a trailing semicolon. The `.h` suffix is
+only part of the AgLang directive. Repeated includes are ignored. No physical
+file is needed. Each program can only include modules registered by its host.
+
+### AgLang source libraries
+
+Both `compile` and `run` accept `libraries`, a mapping from bare names to
+AgLang source strings. Use double quotes for these headers and angle brackets
+for Python `HostModule` declarations. Neither form reads files from disk.
+
+```python
+import aglang
+
+program = aglang.compile('''
+    #include "math.h"
+    int decide(int n) { return twice(n); }
+''', libraries={"math": "int twice(int x) { return x * 2; }"})
+assert program.function("decide")(21) == 42
+```
+
+Only included libraries are compiled. They can declare structures and functions
+but cannot define `main`. Nested includes share one namespace and VM. Each
+library loads once; cycles and duplicate declarations fail compilation. The
+1,000,000-character limit covers the root and all included libraries together.
+
 ## Share a buffer in both directions
 
 The host registers `normalize` and passes its module to `compile`. The script
-imports that module and calls the Python function with a pointer. Python edits
+includes `<tools.h>` and calls the Python function with a pointer. Python edits
 the buffer in place. AgLang then reads the updated scores and increments the
 persistent total. The final call passes an empty input with count zero.
 
@@ -54,7 +82,7 @@ tools = HostModule(structs={}, functions={
     "normalize": HostFunction((ptr, integer), AgType.void(), normalize),
 })
 program = compile('''
-    import tools;
+    #include <tools.h>
     void update(int *total, int *scores, int count) {
         normalize(scores, count);
         for (int i = 0; i < count; i++) {

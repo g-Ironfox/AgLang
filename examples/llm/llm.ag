@@ -1,4 +1,4 @@
-import llm;
+#include <llm.h>
 
 int main() {
     const LLMConfig config = { .model = "deepseek-flash", .max_tokens = 256 };

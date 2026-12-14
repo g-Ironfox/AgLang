@@ -47,7 +47,7 @@ class AgTypeTests(unittest.TestCase):
     def test_binding_and_vm_storage(self):
         rows = AgType.parse('const int (*)[2]')
         host = HostModule({}, {'read': HostFunction((rows,), AgType.int(), lambda p: p[0][1])})
-        program = aglang.compile('import api; int f(const int a[][2]) { return read(a); }',
+        program = aglang.compile('#include <api.h>\nint f(const int a[][2]) { return read(a); }',
                                  modules={'api': host})
         with program.create_vm() as vm:
             f = vm.function('f', params=(rows,), returns=AgType.int())

@@ -1,4 +1,4 @@
-import engine;
+#include <engine.h>
 
 struct AgentState {
     int frame_count;

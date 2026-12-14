@@ -77,7 +77,7 @@ call from Python starts with its own execution budget. See the
 
 ## Source code
 
-An AgLang program is a single UTF-8 source file containing optional host-module imports and structure and function definitions. Executable statements belong inside functions. There are no top-level variables.
+An AgLang program is a UTF-8 root source with optional virtual headers and structure and function definitions. Executable statements belong inside functions. There are no top-level variables.
 
 ### Names
 
@@ -88,7 +88,7 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-import struct const if else while for break continue return true false int bool char void NULL alloc free sizeof
+struct const if else while for break continue return true false int bool char void NULL alloc free sizeof
 ```
 
 The built-ins `strlen` and `strcmp` and internal type names `Array`, `Pointer`, and `Null` are reserved.
@@ -104,14 +104,15 @@ The built-ins `strlen` and `strcmp` and internal type names `Array`, `Pointer`, 
 
 Block comments do not nest. Whitespace outside strings separates tokens but does not otherwise change meaning.
 
-The Python host may supply explicitly authorized modules using `run(...,
-modules={...})`. Such a program may import one by writing `import module_name;`
-before its declarations. Imports do not load arbitrary files or Python modules:
-an import succeeds only when its name was registered by the host. Imported
-structure types and host-function signatures participate in static type
-checking. Imported values are checked at runtime, and host failures terminate
-execution with an error. Module registration is not itself permission to use a
-module; the source must import it too.
+Use `#include <engine.h>` on its own line at file scope before using any
+of the module's declarations. Python registers the module with
+`modules={"engine": engine}`. The name before `.h` is an ASCII identifier.
+Repeated includes of the same header have no effect. Unknown modules fail at
+compile time. Declarations are type-checked and host results are validated
+at runtime. Use `#include "utils.h"` for AgLang source supplied as `libraries={"utils": source}`.
+Libraries may include other headers but cannot define `main`. Declarations enter
+the same namespace at the include site. Cycles are errors. Neither header form
+opens files, accepts paths, loads Python packages, or expands macros.
 
 Variable declarations, assignments, function-call statements, returns, and structure field declarations end with `;`. Function definitions, structure definitions, and control-flow blocks do not take a trailing semicolon. Braces are optional for a single control-flow statement, as in C.
 
@@ -258,7 +259,7 @@ int main() {
 Arguments are positional. Their number and types must match the declaration exactly. Functions cannot be overloaded, nested, stored in variables, or passed as arguments. Default arguments and named arguments are not supported.
 
 Each function declaration has a program-local ID. Static checking resolves call
-names to these IDs before execution. Source functions, imported host functions,
+names to these IDs before execution. Source functions, included host functions,
 and built-ins share an ID-indexed runtime function table; names are retained for
 diagnostics, not runtime dispatch or host-function interception. These internal
 IDs do not make functions first-class values and are not stable across programs.
@@ -580,7 +581,7 @@ This program returns `7`. There are no built-in printing, parsing, numeric conve
 
 AgLang runs inside a host environment. The host supplies the source-loading and execution interface; this guide does not prescribe a command-line tool or installation command.
 
-Environment interaction is available only through explicitly authorized host functions. The host publishes each function's name, parameter types, return type, and behavior. Such functions become available after their module is imported, cannot be redeclared, and are called using ordinary function-call syntax. Source code cannot declare or grant itself a host capability.
+Environment interaction is available only through explicitly authorized host functions. The host publishes each function's name, parameter types, return type, and behavior. Such functions become available after their header is included, cannot be redeclared, and are called using ordinary function-call syntax. Source code cannot declare or grant itself a host capability.
 
 Host function arguments and returned values must match their published types. An unauthorized call, invalid host result, or failed host operation stops execution with an explicit error rather than supplying a default value. Host calls are not rolled back automatically: an earlier successful external operation may remain visible even if a later statement fails.
 
@@ -616,7 +617,7 @@ There are no language-level exception handlers or recovery expressions. Validate
 
 ## Language boundaries
 
-AgLang uses a function-oriented C-style model, not an object-oriented language. Functions transform values; mutable local variables, array/field updates, and authorized host effects remain available. Higher-order functions and closures are not part of this version. Imports are limited to host-registered modules; arbitrary source files, packages, and dynamic loading are not supported.
+AgLang uses a function-oriented C-style model, not an object-oriented language. Functions transform values; mutable local variables, array/field updates, and authorized host effects remain available. Higher-order functions and closures are not part of this version. Includes are limited to host-registered modules and source libraries; arbitrary source files, packages, and dynamic loading are not supported.
 
 The following features are not supported:
 

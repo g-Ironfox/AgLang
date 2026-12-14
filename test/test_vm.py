@@ -95,7 +95,7 @@ class VMTests(unittest.TestCase):
             return ref
 
         host = HostModule({}, {'change': HostFunction((PTR,), PTR, change)})
-        source = 'import host; int main() { int x = 40; (*change(&x))++; return x; }'
+        source = '#include <host.h>\nint main() { int x = 40; (*change(&x))++; return x; }'
         self.assertEqual(run(source, modules={'host': host}), 42)
         self.assertFalse(captured[0].valid)
         with self.assertRaises(AgError): captured[0].read()
@@ -104,7 +104,7 @@ class VMTests(unittest.TestCase):
         host = HostModule({'Box': {'refs': AgType('Array', PTR, 2)}}, {
             'echo': HostFunction((AgType('Box'),), AgType('Box'), lambda box: box),
         })
-        program = compile('import host; Box pass_box(Box b) { return echo(b); }', modules={'host': host})
+        program = compile('#include <host.h>\nBox pass_box(Box b) { return echo(b); }', modules={'host': host})
         with program.create_vm() as vm:
             echo = vm.function('pass_box')
             data = {'refs': [vm.alloc('int'), None]}

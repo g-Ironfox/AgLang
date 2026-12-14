@@ -43,7 +43,7 @@ The implementation supports C-style declarations, arrays, structures, functions,
 lexical scopes, `if`/`while`/`for`, `break`/`continue`, assignment expressions,
 prefix and postfix updates, `?:`, comma expressions, bitwise operators,
 typed pointers, checked 64-bit arithmetic, `sizeof`, `strlen`, and `strcmp`. External host
-capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
+capabilities require explicit module registration and a matching `#include`. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
 Python hosts use `AgProgram`, `AgVM`, and `AgType`. Build a signature with
@@ -98,7 +98,7 @@ engine = aglang.HostModule({}, {
     "nearest_target": aglang.HostFunction((), integer, lambda: 42),
 })
 program = aglang.compile('''
-    import engine;
+    #include <engine.h>
     struct Observation { int hp; }
     struct Decision { int target; bool retreat; }
     Decision decide(Observation obs) {
@@ -170,7 +170,7 @@ input in an independently isolated process when hard isolation is required.
 External capabilities are explicitly supplied by the Python host, not available
 to AgLang source by default. In `examples/llm/`, `aglang_llm.py` explicitly registers
 the Python function `llm_chat` and its types (`LLMConfig` and `LLMMessage`).
-`llm.ag` imports `llm` and calls that Python function.
+`llm.ag` includes `<llm.h>` and calls that Python function.
 It uses the OpenAI-compatible, non-streaming Chat Completions endpoint via
 `requests`. Install its separate dependency with
 `python -m pip install -r examples/llm/requirements-llm.txt`.
@@ -208,17 +208,19 @@ print(result)  # Number of UTF-8 bytes in the returned text.
 The example uses `deepseek-flash`. `llm_chat` writes the first choice into the caller's 8192-byte `char` buffer, including a trailing zero. An oversized answer raises `AgError`.
 HTTP failures, timeouts, malformed responses, and oversized responses raise
 `AgError`. Configure `timeout`, `max_response_bytes`, and `base_url` when
-creating the module. No request is sent unless the program imports `llm` and
+creating the module. No request is sent unless the program includes `<llm.h>` and
 the host registers that module. The API key never appears in AgLang source or
 error messages. Network access still needs to be restricted by the embedding
 application when running untrusted programs.
 
 Other host modules can use `HostModule`, `HostFunction`, and `AgType`, then be
-passed to `run(..., modules={"name": module})`. Imported declarations undergo
+passed to `run(..., modules={"name": module})`. Use `#include <name.h>` in AgLang and omit `.h` from the Python key. Included declarations undergo
 the same static type checks as AgLang declarations; host arguments and return
 values are validated at the call boundary.
 
-Imports register declarations with unique function IDs within each program.
+For AgLang source libraries, pass `libraries={"utils": source}` to `compile` or `run` and write `#include "utils.h"`. Libraries cannot define `main`. See [source libraries](docs/python-api.md#aglang-source-libraries).
+
+Header includes register declarations with unique function IDs within each program.
 Static checking binds every call to its declaration's ID, including built-ins.
 Execution dispatches through one ID-indexed function table to an AgLang body
 or a Python implementation; host functions do not intercept calls by name.

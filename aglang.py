@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import builtins
 import json
+import re
 import sys
 from dataclasses import dataclass, replace
 from typing import Callable, Mapping
@@ -40,6 +41,9 @@ INTEGER_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "^", "|"}
 ASSIGNMENTS = {"="} | {op + "=" for op in INTEGER_OPS}
 
 
+INCLUDE = re.compile(r'#[ \t]*include[ \t]*(?:<([A-Za-z_][A-Za-z_0-9]*)\.h>|"([A-Za-z_][A-Za-z_0-9]*)\.h")')
+
+
 def lex(source: str) -> list[Token]:
     if source.startswith("\ufeff"):
         source = source[1:]
@@ -72,6 +76,14 @@ def lex(source: str) -> list[Token]:
             i += 2; col += 2
             continue
         ln, cl = line, col
+        if c == "#":
+            header = INCLUDE.match(source, i)
+            if not header or (tokens and tokens[-1].line == line):
+                raise AgError(f'{ln}:{cl}: expected #include <name.h> or #include "name.h" on its own line')
+            tokens.append(Token("#include" if header[1] else "#library", header[1] or header[2], ln, cl))
+            col += header.end() - i
+            i = header.end()
+            continue
         if c in ('"', "'"):
             quote = c
             i += 1; col += 1
@@ -114,7 +126,7 @@ def lex(source: str) -> list[Token]:
             while i < len(source) and source[i].isascii() and (source[i].isalnum() or source[i] == "_"): i += 1; col += 1
             word = source[j:i]
             tokens.append(Token(word if word in {
-                "import", "struct", "const", "if", "else",
+                "struct", "const", "if", "else",
                 "while", "for", "break", "continue", "return", "true", "false", "NULL", "alloc", "free", "sizeof",
             } else "id", word, ln, cl)); continue
         if c in "0123456789":
@@ -259,6 +271,7 @@ class Function:
     body: Stmt | None = None
     implementation: Callable[..., object] | None = None
     builtin: bool = False
+    library: str | None = None
 
 
 def writable(ty, structs):
@@ -274,9 +287,13 @@ def writable(ty, structs):
 
 
 class Parser:
-    def __init__(self, source: str, modules=None):
+    def __init__(self, source: str, modules=None, libraries=None):
         self.ts = lex(source); self.i = 0; self.known_types = {"int", "bool", "char", "void"}
-        self.modules = modules or {}; self.imported_modules = set()
+        self.modules = modules or {}; self.included_modules = set()
+        self.libraries = libraries or {}
+        self.included_libraries = set()
+        self.library_stack = []
+        self.source_size = len(source)
     @property
     def t(self): return self.ts[self.i]
     def take(self, kind=None):
@@ -339,12 +356,47 @@ class Parser:
             "strlen": Function(0, "strlen", AgType("int"), ((text, "s"),), builtin=True),
             "strcmp": Function(1, "strcmp", AgType("int"), ((text, "a"), (text, "b")), builtin=True),
         }
+        self.declarations(structs, funcs)
+        if "main" in funcs and (funcs["main"].returns != AgType("int") or funcs["main"].params):
+            raise AgError("program must define int main()")
+        return structs, funcs
+
+    def include_library(self, name, structs, funcs):
+        if name in self.included_libraries: return
+        if name in self.library_stack:
+            raise AgError("circular library include: " + " -> ".join(self.library_stack + [name]))
+        if name not in self.libraries: raise AgError(f'unknown AgLang library "{name}.h"')
+        source = self.libraries[name]
+        if not isinstance(source, str): raise AgError(f"{name}.h: expected AgLang source text")
+        self.source_size += len(source)
+        if self.source_size > 1_000_000: raise AgError("combined source exceeds 1,000,000 characters")
+        # Separate token streams prevent declarations from spanning files.
+        # Symbols and function IDs belong to the same compilation unit.
+        saved = self.ts, self.i
+        self.library_stack.append(name)
+        try:
+            self.ts, self.i = lex(source), 0
+            self.declarations(structs, funcs)
+            self.included_libraries.add(name)
+        except AgError as exc:
+            raise AgError(f"{name}.h: {exc}") from None
+        finally:
+            self.library_stack.pop()
+            self.ts, self.i = saved
+
+    def declarations(self, structs, funcs):
         while self.t.kind != "eof":
-            if self.accept("import"):
-                module = self.take("id").value; self.take(";")
-                if module not in self.modules: raise AgError(f"unknown host module {module}")
-                if module in self.imported_modules: raise AgError(f"duplicate import {module}")
-                self.imported_modules.add(module)
+            if header := self.accept("#include") or self.accept("#library"):
+                if self.t.kind != "eof" and self.t.line == header.line:
+                    raise AgError(f"{header.line}: unexpected token after #include")
+                module = header.value
+                if header.kind == "#library":
+                    self.include_library(module, structs, funcs)
+                    continue
+                if module in self.included_modules: continue
+                if module not in self.modules:
+                    raise AgError(f"{header.line}: unknown host module {module} for <{module}.h>")
+                self.included_modules.add(module)
                 for name, fields in self.modules[module].structs.items():
                     self.export_name(name)
                     if name in structs or name in funcs: raise AgError(f"duplicate declaration {name}")
@@ -378,7 +430,9 @@ class Parser:
                 structs[n] = fields
                 self.accept(";")
             else:
-                rt = self.typ(); n = self.name(); self.take("("); params = []
+                rt = self.typ(); n = self.name()
+                if self.library_stack and n == "main": raise AgError("library cannot define main")
+                self.take("("); params = []
                 if self.t.kind != ")":
                     while True:
                         params.append(self.declarator(parameter=True))
@@ -386,14 +440,12 @@ class Parser:
                 self.take(")"); body = self.block()
                 body.value = (set(funcs) | {n}, set(structs))
                 if n in funcs or n in structs: raise AgError(f"duplicate declaration {n}")
-                funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body)
-        if "main" in funcs and (funcs["main"].returns != AgType("int") or funcs["main"].params):
-            raise AgError("program must define int main()")
-        return structs, funcs
+                library = self.library_stack[-1] if self.library_stack else None
+                funcs[n] = Function(len(funcs), n, rt, tuple(params), body=body, library=library)
     @staticmethod
     def export_name(name):
         if not name.isascii() or not name.isidentifier() or name in {
-            "import", "struct", "const", "if", "else", "while", "for",
+            "struct", "const", "if", "else", "while", "for",
             "break", "continue", "return", "true", "false", "int", "bool", "char", "void",
             "Array", "Pointer", "Null", "NULL", "alloc", "free", "sizeof", "strlen", "strcmp", "main"
         }: raise AgError(f"invalid host export name {name}")
@@ -714,7 +766,8 @@ class Interpreter:
         try:
             return self.call_body(name, rt, body, env)
         except AgError as exc:
-            raise AgError(f"{exc}\n  in {name}()") from None
+            origin = f" ({function.library}.h)" if function.library else ""
+            raise AgError(f"{exc}\n  in {name}(){origin}") from None
         finally:
             self.depth -= 1
             self.leave_scope(env)
@@ -1074,6 +1127,7 @@ class Continue(Exception):
 class Checker:
     """Static validation pass; execution is only started after this succeeds."""
     def __init__(self, structs, funcs):
+        self.library = None
         self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.sizes = {}
     def constant(self, e, env):
         self.line = e.line
@@ -1110,6 +1164,7 @@ class Checker:
                     self.type_exists(ty)
                     if ty.name == "Array": raise AgError("use Pointer for host array parameters")
                 continue
+            self.library = function.library
             self.line = body.line
             self.visible_funcs, self.visible_structs = body.value
             self.type_exists(rt, allow_void=True)
@@ -1686,13 +1741,14 @@ class AgVM:
             self._active = None
 
 
-def compile(source: str, *, modules: Mapping[str, HostModule] | None = None) -> AgProgram:
+def compile(source: str, *, modules: Mapping[str, HostModule] | None = None,
+            libraries: Mapping[str, str] | None = None) -> AgProgram:
     """Parse and check source once, without requiring a main function."""
     phase = "lexical"
     parser = checker = None
     try:
         if len(source) > 1_000_000: raise AgError("line 1: source exceeds 1,000,000 characters")
-        parser = Parser(source, modules)
+        parser = Parser(source, modules, libraries)
         phase = "syntax"
         structs, funcs = parser.program()
         phase = "static semantic"
@@ -1701,14 +1757,16 @@ def compile(source: str, *, modules: Mapping[str, HostModule] | None = None) -> 
         return AgProgram(structs, funcs)
     except AgError as exc:
         line = checker.line if checker else parser.t.line if parser else 1
-        raise AgError(f"{phase} error (near line {line}): {exc}") from None
+        origin = f"{checker.library}.h: " if checker and checker.library else ""
+        raise AgError(f"{phase} error ({origin}near line {line}): {exc}") from None
     except RecursionError:
         raise AgError(f"{phase} resource error: source or value nesting is too deep") from None
 
 
-def run(source: str, *, modules: Mapping[str, HostModule] | None = None) -> int:
+def run(source: str, *, modules: Mapping[str, HostModule] | None = None,
+        libraries: Mapping[str, str] | None = None) -> int:
     """Execute an AgLang program through its parameterless int main entry point."""
-    program = compile(source, modules=modules)
+    program = compile(source, modules=modules, libraries=libraries)
     if "main" not in program._funcs:
         raise AgError("program must define int main(); use compile().function() for embedding")
     return program.function("main")()

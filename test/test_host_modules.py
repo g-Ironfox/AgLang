@@ -16,7 +16,7 @@ class HostModuleTests(unittest.TestCase):
             self.assertIsInstance(point, dict)
             point["x"] += 1
             return point
-        self.assertEqual(run('''import demo;
+        self.assertEqual(run('''#include <demo.h>
             Point advance(Point p) { return move(p); }
             int main() {
                 Point p = (Point){ .x = 2 };
@@ -25,38 +25,63 @@ class HostModuleTests(unittest.TestCase):
                 return 0;
             }''', modules={"demo": self.module(move)}), 5)
 
-    def test_import_and_static_errors_never_call_host(self):
+    def test_include_and_static_errors_never_call_host(self):
         callback = Mock()
         modules = {"demo": self.module(callback)}
         for source in [
-            'import missing; int main() { return 0; }',
-            'import demo; import demo; int main() { return 0; }',
+            '#include <missing.h>\nint main() { return 0; }',
+            'import demo; int main() { return 0; }',
             'int main() { return move(1); }',
-            'import demo; int main() { move(1); return 0; }',
-            'import demo; int main() { move(); return 0; }',
-            'import demo; struct Point { int x; } int main() { return 0; }',
-            'import demo; int move() { return 0; } int main() { return 0; }',
-            'int main() { move(1); return 0; } import demo;',
-            'import demo; int main() { move((Point){ .x = 1 }); return true; }',
+            '#include <demo.h>\nint main() { move(1); return 0; }',
+            '#include <demo.h>\nint main() { move(); return 0; }',
+            '#include <demo.h>\nstruct Point { int x; } int main() { return 0; }',
+            '#include <demo.h>\nint move() { return 0; } int main() { return 0; }',
+            'int main() { move(1); return 0; }\n#include <demo.h>',
+            '#include <demo.h>\nint main() { move((Point){ .x = 1 }); return true; }',
         ]:
             with self.subTest(source=source), self.assertRaises(AgError): run(source, modules=modules)
         callback.assert_not_called()
 
-    def test_unimported_registration_does_not_reserve_names(self):
+    def test_virtual_header_once_and_comments(self):
+        source = """
+            // #include <missing.h>
+            #include <demo.h>  // declarations
+            # include <demo.h>
+            int main() {
+                char *s = "#include <missing.h>";
+                return move((Point){ .x = 42 }).x;
+            }
+        """
+        callback = Mock(side_effect=lambda point: point)
+        self.assertEqual(run(source, modules={"demo": self.module(callback)}), 42)
+        callback.assert_called_once()
+
+    def test_header_syntax_and_registration(self):
+        module = self.module(Mock())
+        for directive in ('#include "demo.h"', '#include <demo>', '#include <../demo.h>',
+                          '#include <demo.h>;', '#include <demo.h> int x;', '#define demo 1'):
+            with self.subTest(directive=directive), self.assertRaises(AgError):
+                compile(directive, modules={"demo": module})
+        with self.assertRaisesRegex(AgError, 'unknown host module demo'):
+            compile('#include <demo.h>', modules={'demo.h': module})
+        with self.assertRaises(AgError):
+            compile('void f() {\n#include <demo.h>\n}', modules={'demo': module})
+
+    def test_unincluded_registration_does_not_reserve_names(self):
         self.assertEqual(run('int move() { return 7; } int main() { return move(); }',
                              modules={"demo": self.module(Mock())}), 7)
 
     def test_reject_invalid_host_results(self):
         for value in [{"x": 1, "extra": 1}, {}, {"x": True}, {"x": 2**63}, None]:
             with self.subTest(value=value), self.assertRaises(AgError):
-                run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
+                run('#include <demo.h>\nint main() { move((Point){ .x = 1 }); return 0; }',
                     modules={"demo": self.module(Mock(return_value=value))})
 
     def test_host_failures_and_resource_limits(self):
         for callback, pattern in [(Mock(side_effect=ValueError("private")), "host function move failed"),
                                   (Mock(return_value=256), "0..255")]:
             with self.subTest(pattern=pattern), self.assertRaisesRegex(AgError, pattern):
-                run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
+                run('#include <demo.h>\nint main() { move((Point){ .x = 1 }); return 0; }',
                     modules={"demo": self.module(callback, AgType("char"))})
 
     def test_void_and_array_arguments(self):
@@ -66,7 +91,8 @@ class HostModuleTests(unittest.TestCase):
             "change": HostFunction((AgType("Pointer", AgType("int")),), AgType("void"), change),
             "noop": HostFunction((), AgType("void"), lambda: None),
         })
-        self.assertEqual(run('''import demo; int main() {
+        self.assertEqual(run('''#include <demo.h>
+            int main() {
             int xs[] = {1}; change(xs);
             noop(); return xs[0]; }''', modules={"demo": module}), 9)
 
@@ -83,7 +109,7 @@ class HostModuleTests(unittest.TestCase):
         engine = HostModule({'Observation': {'ids': AgType('Array', integer, 1)}}, {
             'query': HostFunction((observation,), observation, query),
         })
-        source = '''import engine;
+        source = '''#include <engine.h>
             struct Decision { int original; Observation result; }
             Decision decide(Observation obs) {
                 return (Decision){ .original = obs.ids[0], .result = query(obs) };
@@ -115,7 +141,8 @@ class HostModuleTests(unittest.TestCase):
         self.assertEqual(work(False), 7)
 
     def test_calls_are_bound_to_function_ids(self):
-        source = '''import demo; int wrapped(Point p) { return move(p).x; }
+        source = '''#include <demo.h>
+            int wrapped(Point p) { return move(p).x; }
             int main() { return wrapped((Point){ .x = 8 }) + strlen("a"); }'''
         parser = Parser(source, {"demo": self.module(lambda point: point)})
         structs, funcs = parser.program()
