@@ -46,7 +46,11 @@ class VMTests(unittest.TestCase):
             self.assertEqual(len(get(a, 1)), 2)
             for bad in (0, [1], vm.alloc('bool'), other.alloc('int')):
                 with self.assertRaises(AgError): get(bad, 0)
-            for index in (-1, 3, True):
+            end = get(a, 3)
+            self.assertEqual(len(end), 0)
+            with self.assertRaises(AgError): end.read()
+            with self.assertRaises(AgError): a[3] = 0
+            for index in (-1, 4, True):
                 with self.assertRaises(AgError): get(a, index)
                 with self.assertRaises(AgError): a[index] = 0
             with self.assertRaises(AgError): a.write(False)

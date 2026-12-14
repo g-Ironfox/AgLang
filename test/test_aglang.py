@@ -7,7 +7,7 @@ import unittest
 from aglang import AgError, run
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class InterpreterTests(unittest.TestCase):

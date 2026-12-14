@@ -6,7 +6,7 @@ from aglang import AgError, compile, run
 
 class PointerTests(unittest.TestCase):
     def test_linked_list(self):
-        source = Path(__file__).parent / "examples" / "basics" / "linked_list.ag"
+        source = Path(__file__).resolve().parents[1] / "examples" / "basics" / "linked_list.ag"
         self.assertEqual(run(source.read_text(encoding="utf-8")), 42)
 
     def test_local_and_field_addresses_and_value_copies(self):

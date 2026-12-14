@@ -131,3 +131,86 @@ class ArrayTests(unittest.TestCase):
             for (int i = 0; i < 4096; i++) { a[i] = i; }
             return a[4095];
         }'''), 4095)
+
+    def test_constant_bounds_and_row_pointers(self):
+        self.assertEqual(run('''
+            struct View { int (*rows)[2 + 1]; }
+            int read(int (*p)[3]) { return (*(p + 1))[2]; }
+            int main() {
+                int a[] = {1, 2, 3};
+                int m[(5 - 1) / 2][sizeof(a) / sizeof(a[0])] = {0};
+                int (*rows)[3] = m;
+                View v = {.rows = rows};
+                v.rows[1][2] = 42;
+                if (sizeof(*rows) != sizeof(a) || sizeof(int (*)[3]) != sizeof(rows)) { return 0; }
+                return read(m);
+            }
+        '''), 42)
+
+    def test_flat_sparse_and_nested_initializers(self):
+        self.assertEqual(run('''int main() {
+            int m[][3] = {1, 2, 3, {4}, [3][1] = 10, 11, 5};
+            int a[] = {[2 + 1] = 6, 7, [0] = 1};
+            char names[][4] = {"ab", [2] = "xyz"};
+            if (sizeof(m) != sizeof(int[5][3]) || sizeof(a) != sizeof(int[5])) { return 0; }
+            return m[1][0] + m[1][1] + m[2][2] + m[3][1] + m[3][2] + m[4][0]
+                + a[4] + a[1] + strlen(names[0]) + strlen(names[1]) + strlen(names[2]);
+        }'''), 42)
+
+    def test_end_addresses_preserve_row_bounds(self):
+        self.assertEqual(run('''int main() {
+            int m[2][3] = {0};
+            int (*end)[3] = &m[2];
+            int *p = m[1];
+            int *last = &p[3];
+            if (last != &m[1][3] || end != m + 2) { return 0; }
+            last[-1] = 42;
+            return end[-1][2];
+        }'''), 42)
+        for code in ('int (*p)[3] = &m[3]', 'int *p = &m[2][0]', 'int *p = &m[0][4]',
+                     'int x = *(&m[0][3])', 'int x = m[0][3]'):
+            with self.subTest(code=code), self.assertRaisesRegex(AgError, 'runtime error'):
+                run('int main() { int m[2][3]; ' + code + '; return 0; }')
+
+    def test_compound_literals_have_block_storage(self):
+        self.assertEqual(run('''
+            int sum(int a[]) { return a[0] + a[1]; }
+            int main() {
+                int (*p)[2] = &(int[]){20, 1};
+                (*p)[1] = 2;
+                char *s = (char[]){"abc"};
+                s[1] = 0;
+                return sum(*p) + sum((int[2]){[1] = 19}) + strlen(s);
+            }
+        '''), 42)
+        with self.assertRaisesRegex(AgError, 'dangling'):
+            run('int main() { int *p = NULL; { p = (int[]){1}; } return *p; }')
+        with self.assertRaises(AgError): compile('int *bad() { return (int[]){1}; }')
+
+    def test_borrow_compound_matrix_in_python(self):
+        seen = []
+        def fill(rows):
+            seen.append(rows)
+            rows[1] = [40, 2]
+        row = Type('Array', Type('int'), 2)
+        host = HostModule({}, {'fill': HostFunction((Type('Pointer', row),), Type('void'), fill)})
+        program = compile('''import api;
+            int total(int (*p)[2]) { fill(p); return p[1][0] + p[1][1]; }
+            int main() { return total((int[][2]){0, 0, 0}); }
+        ''', modules={'api': host})
+        with program.create_vm() as vm:
+            self.assertEqual(vm.function('main')(), 42)
+            self.assertFalse(seen[0].valid)
+            data = vm.alloc(row, 2)
+            self.assertEqual(vm.function('total')(data), 42)
+            self.assertEqual(data[1], [40, 2])
+
+    def test_invalid_constants_designators_and_rows(self):
+        for code in ('int a[1-1];', 'int a[1/0];', 'int a[1000000+1];',
+                     'int a[9223372036854775807+1];', 'int a[true];',
+                     'int a[2] = {[2] = 1};', 'int a[] = {[-1] = 1};',
+                     'int i = 1; int a[2] = {[i] = 1};', 'int a[][2] = {[0][2] = 1};',
+                     'int a[1][2] = {1,2,3};', 'int m[2][3]; int (*p)[2] = m;',
+                     'int *p = (int[]){};', 'int (*p)[] = NULL;'):
+            with self.subTest(code=code), self.assertRaisesRegex(AgError, 'static semantic'):
+                compile('int main() {' + code + 'return 0; }')

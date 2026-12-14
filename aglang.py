@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Mapping
 
 
@@ -150,7 +150,7 @@ class Stmt:
 class Type:
     name: str
     element: Type | None = None
-    length: int | None = None
+    length: int | Expr | None = None
 
     def __str__(self):
         if self.name == "Array":
@@ -195,24 +195,27 @@ class Parser:
         return t.value
     def is_type_start(self):
         return self.t.kind == "id" and self.t.value in self.known_types
-    def array_suffix(self, ty, *, parameter=False, infer=False):
-        dimensions = []
-        while self.accept("["):
-            length = None
-            if self.t.kind == "int":
-                digits = self.take().value.lstrip("0")
-                if not digits or len(digits) > 7 or int(digits) > 1_000_000:
-                    raise AgError("array bound must be between 1 and 1000000")
-                length = int(digits)
-            elif self.t.kind != "]" or dimensions or not (infer or parameter):
-                raise AgError("expected a positive constant array bound")
-            self.take("]")
-            dimensions.append(length)
-        for length in reversed(dimensions):
-            ty = Type("Array", ty, length)
-        if parameter and dimensions:
-            return Type("Pointer", ty.element)
-        return ty
+    def declarator(self, *, abstract=False):
+        # Collect operators from the identifier out, then apply inside out.
+        def operators():
+            stars = 0
+            while self.accept("*"): stars += 1
+            if self.accept("("):
+                name, ops = operators()
+                self.take(")")
+            else:
+                name, ops = None if abstract else self.name(), []
+            while self.accept("["):
+                length = None if self.t.kind == "]" else self.expr()
+                self.take("]")
+                ops.append(("Array", length))
+            ops.extend([("Pointer", None)] * stars)
+            return name, ops
+
+        ty = self.typ()
+        name, ops = operators()
+        for kind, length in reversed(ops): ty = Type(kind, ty, length)
+        return ty, name
 
     def typ(self):
         token = self.take("id"); n = token.value
@@ -256,7 +259,7 @@ class Parser:
                 if n in structs or n in funcs: raise AgError(f"duplicate declaration {n}")
                 self.known_types.add(n)
                 while self.t.kind != "}":
-                    ty = self.typ(); fn = self.name(); ty = self.array_suffix(ty); self.take(";")
+                    ty, fn = self.declarator(); self.take(";")
                     element = ty
                     while element.name == "Array": element = element.element
                     if element.name == n: raise AgError(f"recursive value field {n}.{fn} requires a pointer")
@@ -269,7 +272,7 @@ class Parser:
                 rt = self.typ(); n = self.name(); self.take("("); params = []
                 if self.t.kind != ")":
                     while True:
-                        ty = self.typ(); pn = self.name(); ty = self.array_suffix(ty, parameter=True); params.append((ty, pn))
+                        params.append(self.declarator())
                         if not self.accept(","): break
                 self.take(")"); body = self.block()
                 body.value = (set(funcs) | {n}, set(structs))
@@ -293,21 +296,13 @@ class Parser:
         t = self.t
         mutable = True
         if self.accept("const"): mutable = False
-        typ = self.typ(); name = self.name(); typ = self.array_suffix(typ, infer=True)
+        typ, name = self.declarator()
         if self.accept("="):
             initializer = self.initializer() if self.t.kind == "{" else self.expr()
         elif typ.name == "Array" and typ.length is not None:
             initializer = Expr("list", children=[], line=t.line)
         else:
             raise AgError(f"{self.t.line}:{self.t.col}: declarations require an initializer")
-        if typ.name == "Array" and typ.length is None:
-            if initializer.op == "string" and typ.element == Type("char"):
-                length = len(initializer.value)
-            elif initializer.op == "list" and initializer.children:
-                length = len(initializer.children)
-            else:
-                raise AgError("cannot infer array length without a nonempty initializer")
-            typ = Type("Array", typ.element, length)
         return Stmt("decl", (name, typ, mutable), [initializer], t.line)
     def simple_statement(self, semicolon=True):
         if self.t.kind == "const" or self.is_type_start():
@@ -372,7 +367,13 @@ class Parser:
         items = []
         if self.t.kind != "}":
             while True:
-                items.append(self.initializer() if self.t.kind == "{" else self.expr())
+                indices = []
+                while self.accept("["):
+                    indices.append(self.expr())
+                    self.take("]")
+                if indices: self.take("=")
+                item = self.initializer() if self.t.kind == "{" else self.expr()
+                items.append(Expr("designated", indices, [item], item.line) if indices else item)
                 if not self.accept(",") or self.t.kind == "}": break
         self.take("}")
         return Expr("list", children=items, line=start.line)
@@ -386,7 +387,7 @@ class Parser:
         elif t.kind == "sizeof":
             if self.t.kind == "(" and self.ts[self.i + 1].value in self.known_types and self.ts[self.i + 1].kind == "id":
                 self.take("(")
-                ty = self.array_suffix(self.typ())
+                ty, _ = self.declarator(abstract=True)
                 self.take(")")
                 e = Expr("sizeof", ty, line=t.line)
             else:
@@ -399,7 +400,7 @@ class Parser:
             self.take(")")
         elif t.kind == "(":
             if self.is_type_start():
-                ty = self.typ(); self.take(")")
+                ty, _ = self.declarator(abstract=True); self.take(")")
                 e = Expr("compound_literal", ty, [self.initializer()], t.line)
             else:
                 e = self.expr(); self.take(")")
@@ -627,7 +628,18 @@ class Interpreter:
             self.load(base)
             return Location(base.cell, (*base.path, 0), e.value)
         if e.op == "address":
-            location = self.location(e.children[0], env)
+            target = e.children[0]
+            if target.op in ("index", "pointer_index"):
+                base, index = target.children
+                if target.op == "index":
+                    array = self.location(base, env)
+                    self.load(array)  # An enclosing row must exist.
+                    pointer = Location(array.cell, (*array.path, 0), target.value)
+                else:
+                    pointer = self.eval(base, env)
+                    if pointer is None: raise AgError("null pointer arithmetic")
+                return pointer.offset(self.eval(index, env), arithmetic=True)
+            location = self.location(target, env)
             self.load(location)
             return location
         if e.op in ("deref", "pointer_index"): return self.load(self.location(e, env))
@@ -642,12 +654,18 @@ class Interpreter:
             if not pointer.cell.alive: raise AgError("double free")
             self.vm._memory.release(pointer.cell)
             return None
-        if e.op == "list":
-            self.allocate(e.value.length)
-            values = [self.eval(x, env) for x in e.children]
-            values.extend(self.zero_value(e.value.element) for _ in range(e.value.length - len(values)))
+        if e.op == "array_init":
+            values = self.zero_value(e.value)
+            for path, item in e.children:
+                dest = values
+                for index in path[:-1]:
+                    self.tick(e.line)
+                    dest = dest[index]
+                dest[path[-1]] = self.eval(item, env)
             return values
-        if e.op == "compound_literal": return self.eval(e.children[0], env)
+        if e.op == "compound_literal":
+            if e.value.name == "Array": return self.load(self.location(e, env))
+            return self.eval(e.children[0], env)
         if e.op == "struct_init":
             if e.value not in self.structs: raise AgError(f"unknown structure {e.value}")
             self.allocate(len(e.children))
@@ -698,16 +716,19 @@ class Interpreter:
                 return a.offset(b if op == "+" else -b, arithmetic=True)
             if a is None or b is None: raise AgError("null pointer arithmetic")
             if not isinstance(a,int) or isinstance(a,bool) or not isinstance(b,int) or isinstance(b,bool): raise AgError(f"{op} expects int operands")
-            if op=="+": return self.checked(a+b)
-            if op=="-": return self.checked(a-b)
-            if op=="*": return self.checked(a*b)
-            if op in ("/","%"):
-                if b==0: raise AgError("division by zero")
-                if a == -9223372036854775808 and b == -1: raise AgError("integer overflow")
-                q=abs(a)//abs(b) * (-1 if (a<0) != (b<0) else 1)
-                return q if op=="/" else a-q*b
+            if op in ("+", "-", "*", "/", "%"): return self.arithmetic(op, a, b)
             return {"<":lambda:a<b,"<=":lambda:a<=b,">":lambda:a>b,">=":lambda:a>=b}[op]()
         raise AgError(f"unsupported expression {e.op}")
+    @staticmethod
+    def arithmetic(op, a, b):
+        if op=="+": return Interpreter.checked(a+b)
+        if op=="-": return Interpreter.checked(a-b)
+        if op=="*": return Interpreter.checked(a*b)
+        if op in ("/","%"):
+            if b==0: raise AgError("division by zero")
+            if a == -9223372036854775808 and b == -1: raise AgError("integer overflow")
+            q=abs(a)//abs(b) * (-1 if (a<0) != (b<0) else 1)
+            return q if op=="/" else a-q*b
     @staticmethod
     def checked(v):
         if v < -9223372036854775808 or v > 9223372036854775807: raise AgError("integer overflow")
@@ -719,6 +740,12 @@ class Interpreter:
     def location(self, e, env):
         self.tick(e.line)
         if e.op == "string": return self.literal_location(e.value)
+        if e.op == "compound_literal" and e.value.name == "Array":
+            value = self.eval(e.children[0], env)
+            # One object per literal site in each active block invocation.
+            cell = env[-1].setdefault(id(e), Cell(value))
+            cell.value = value
+            return Location(cell)
         if e.op == "name":
             for scope in reversed(env):
                 if e.value in scope: return Location(scope[e.value])
@@ -909,9 +936,30 @@ class Checker:
     """Static validation pass; execution is only started after this succeeds."""
     def __init__(self, structs, funcs):
         self.structs, self.funcs = structs, funcs; self.line = 1; self.loop_depth = 0; self.sizes = {}
+    def constant(self, e, env):
+        self.line = e.line
+        if e.op == "sizeof": self.expr(e, env)
+        if e.op == "literal" and type(e.value) is int: return e.value
+        if e.op == "unary" and e.value == "-":
+            return Interpreter.checked(-self.constant(e.children[0], env))
+        if e.op == "binary" and e.value in ("+", "-", "*", "/", "%"):
+            return Interpreter.arithmetic(e.value, *(self.constant(x, env) for x in e.children))
+        raise AgError("expected an integer constant expression")
+
+    def resolve(self, ty, env, *, incomplete=False):
+        if isinstance(ty, Type) and ty.name in ("Array", "Pointer"):
+            element = self.resolve(ty.element, env)
+            length = self.constant(ty.length, env) if isinstance(ty.length, Expr) else ty.length
+            ty = Type(ty.name, element, length)
+            if incomplete and ty.name == "Array" and length is None: return ty
+        self.type_exists(ty)
+        return ty
+
     def check(self):
+        self.visible_funcs, self.visible_structs = set(), set()
         for name, fields in self.structs.items():
-            for ty in fields.values(): self.type_exists(ty)
+            for key, ty in fields.items(): fields[key] = self.resolve(ty, [])
+            self.visible_structs.add(name)
         for name, function in self.funcs.items():
             if function.builtin: continue
             rt, params, body = function.returns, function.params, function.body
@@ -926,10 +974,16 @@ class Checker:
             self.line = body.line
             self.visible_funcs, self.visible_structs = body.value
             self.type_exists(rt, allow_void=True)
-            env=[{pn:(ty,False) for ty,pn in params}]
+            env = [{}]
+            resolved = []
+            for ty, pn in params:
+                ty = self.resolve(ty, env, incomplete=True)
+                if ty.name == "Array": ty = Type("Pointer", ty.element)
+                resolved.append((ty, pn))
+                env[0][pn] = (ty, False)
+            self.funcs[name] = replace(function, params=tuple(resolved))
             if len(env[0]) != len(params): raise AgError(f"duplicate parameter in {name}")
-            for ty,pn in params:
-                self.type_exists(ty)
+            for ty,pn in resolved:
                 if pn in self.funcs or pn in self.structs:
                     raise AgError(f"parameter {pn} hides a global name")
             self.stmt(body,env,rt)
@@ -976,9 +1030,9 @@ class Checker:
             for x in s.children: self.stmt(x,env,rt)
             env.pop()
         elif s.op=="decl":
-            n,t,_=s.value; self.type_exists(t)
-            actual = self.expr_expected(s.children[0], t, env)
-            self.same(t,actual,s.line)
+            n, t, mutable = s.value
+            t = self.initialize(t, s.children[0], env)
+            s.value = (n, t, mutable)
             if any(n in scope for scope in env) or n in self.funcs or n in self.structs: raise AgError(f"line {s.line}: duplicate or shadowed name {n}")
             env[-1][n]=(t,s.value[2])
         elif s.op=="assign":
@@ -1005,6 +1059,7 @@ class Checker:
             if result is not None and result.op in ("address", "decay"):
                 target = result.children[0]
                 while target.op in ("field", "index"): target = target.children[0]
+                if target.op == "compound_literal": raise AgError("cannot return address of local compound literal")
                 if target.op == "name": raise AgError(f"line {s.line}: cannot return address of local {target.value}")
             self.same(rt,actual,s.line)
         elif s.op=="if":
@@ -1032,28 +1087,79 @@ class Checker:
         if a.name == "int" and b.name == "char": return
         if a.name == "Pointer" and b.name == "Null": return
         if a!=b: raise AgError(f"line {line}: expected {a}, got {b}")
+    def initialize(self, ty, item, env):
+        ty = self.resolve(ty, env, incomplete=True)
+        actual = self.expr_expected(item, ty, env)
+        if ty.name == "Array" and ty.length is None:
+            self.type_exists(actual)
+            return actual
+        self.same(ty, actual, item.line)
+        return ty
+
+    def array_initializer(self, e, ty, env):
+        if ty.element == Type("char"):
+            if e.op == "list" and len(e.children) == 1 and e.children[0].op == "string":
+                e.op, e.value, e.children = "string", e.children[0].value, None
+            if e.op == "string":
+                if ty.length is None: ty = Type("Array", ty.element, len(e.value))
+                if len(e.value) - 1 > ty.length: raise AgError("string initializer too long")
+                e.op, e.value = "char_init", (e.value, ty.length)
+                return ty
+        if e.op != "list": raise AgError("array initialization requires braces")
+
+        # A cursor counts scalar slots in row-major order. Each explicit
+        # brace group consumes a complete subarray, including its padding.
+        levels = []
+        base = ty
+        while base.name == "Array":
+            levels.append(base)
+            base = base.element
+        strides = [1] * len(levels)
+        for i in range(len(levels) - 2, -1, -1):
+            strides[i] = strides[i + 1] * levels[i + 1].length
+        cursor = extent = 0
+        writes = []
+        for item in e.children:
+            depth = 1
+            if item.op == "designated":
+                depth = len(item.value)
+                if depth > len(levels): raise AgError("too many array designators")
+                cursor = 0
+                for index, level, stride in zip(item.value, levels, strides):
+                    pos = self.constant(index, env)
+                    if not 0 <= pos < (level.length or 1_000_000):
+                        raise AgError("array designator out of range")
+                    cursor += pos * stride
+                item = item.children[0]
+            if cursor >= (ty.length or 1_000_000) * strides[0]:
+                raise AgError("too many array initializers")
+            path = []
+            offset = cursor
+            for level, stride in zip(levels, strides):
+                index, offset = divmod(offset, stride)
+                path.append(index)
+                target = level.element
+                if len(path) < depth or offset: continue
+                if target.name != "Array" or item.op == "list": break
+                if item.op == "string" and target.element == Type("char"): break
+            self.same(target, self.expr_expected(item, target, env), item.line)
+            writes.append((path, item))
+            cursor += stride
+            extent = max(extent, path[0] + 1)
+        if ty.length is None:
+            if not extent: raise AgError("cannot infer array length from empty initializer")
+            ty = Type("Array", ty.element, extent)
+        e.op, e.value, e.children = "array_init", ty, writes
+        return ty
+
     def expr_expected(self, e, expected, env):
-        if e.op == "compound_literal":
-            self.type_exists(e.value)
-            self.same(e.value, self.expr_expected(e.children[0], e.value, env), e.line)
-            return e.value
         if e.op == "list" and not e.children and expected.name in self.structs:
             e.op = "struct_init"
         if e.op == "struct_init":
             if expected.name not in self.structs:
                 raise AgError(f"line {e.line}: designated initializer requires a structure type")
             e.value = expected.name
-        if expected.name == "Array":
-            if expected.element == Type("char") and e.op == "string":
-                if len(e.value) - 1 > expected.length: raise AgError("string initializer too long")
-                e.op, e.value = "char_init", (e.value, expected.length)
-                return expected
-            if e.op != "list": raise AgError("array initialization requires braces")
-            if len(e.children) > expected.length: raise AgError("too many array initializers")
-            e.value = expected
-            for item in e.children:
-                self.same(expected.element, self.expr_expected(item, expected.element, env), e.line)
-            return expected
+        if expected.name == "Array": return self.array_initializer(e, expected, env)
         actual = self.converted(e, env) if expected.name == "Pointer" else self.expr(e, env)
         if expected.name == "char" and actual.name == "int":
             child = Expr(e.op, e.value, e.children, e.line, e.function_id)
@@ -1070,7 +1176,9 @@ class Checker:
         return Type("Pointer", ty.element)
 
     def sizeof(self, ty):
-        if ty.name == "Array": size = ty.length * self.sizeof(ty.element)
+        if ty.name == "Array":
+            if type(ty.length) is not int: raise AgError("sizeof requires a complete type")
+            size = ty.length * self.sizeof(ty.element)
         elif ty.name in self.structs:
             if ty.name not in self.sizes:
                 self.sizes[ty.name] = sum(self.sizeof(t) for t in self.structs[ty.name].values()) or 1
@@ -1082,6 +1190,7 @@ class Checker:
         return size
 
     def lvalue(self, e, env, line, *, address=False):
+        if e.op == "compound_literal" and e.value.name == "Array": return self.expr(e, env)
         if e.op == "string" and address: return self.expr(e, env)
         if e.op == "name":
             for scope in reversed(env):
@@ -1114,8 +1223,7 @@ class Checker:
         if e.op == "string": return Type("Array", Type("char"), len(e.value))
         if e.op == "narrow": return Type("char")
         if e.op == "sizeof":
-            ty = e.value or self.expr(e.children[0], env)
-            if e.value: self.type_exists(ty)
+            ty = self.resolve(e.value, env) if e.value else self.expr(e.children[0], env)
             e.op, e.value, e.children = "literal", self.sizeof(ty), None
             return Type("int")
         if e.op == "decay": return Type("Pointer", self.expr(e.children[0], env).element)
@@ -1148,8 +1256,9 @@ class Checker:
             for n, t in expected.items(): self.same(t, given[n], e.line)
             return Type(e.value)
         if e.op=="compound_literal":
-            self.type_exists(e.value)
-            return self.expr_expected(e.children[0], e.value, env)
+            if e.children[0].op not in ("array_init", "char_init"):
+                e.value = self.initialize(e.value, e.children[0], env)
+            return e.value
         if e.op == "list": raise AgError("array initializer needs a declared type")
         if e.op=="field":
             t=self.expr(e.children[0],env)

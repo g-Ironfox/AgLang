@@ -322,14 +322,37 @@ int main() {
 }
 ```
 
-Array dimensions are positive decimal integer literals. Only the outer bound
-may be omitted in a local declaration with a nonempty brace initializer.
+Each explicit dimension must evaluate to 1 through 1,000,000 at compile time.
+Integer and character literals, parentheses, unary minus, `+`, `-`, `*`, `/`,
+`%` and `sizeof` are allowed. For example, `int b[sizeof(a) / sizeof(a[0])]`
+has the same element count as a local array `a`. Overflow and division by zero
+in bounds are compile-time errors. Only the outer bound can be inferred.
 `int a[4] = {1, 2}` fills the last two slots with zero. `int a[4]` initializes
 all four to zero. Other types use the same defaults as `alloc`. Too many
 initializers, variable bounds and unsized structure fields are errors.
 
-For multiple dimensions, use one brace group per row. `int m[][3] = {{1}, {2}}`
-creates two rows of three integers. `int *refs[2]` creates two pointer slots.
+Flat initializers fill rows in order. A nested brace group initializes a whole
+subarray and pads its remaining elements. A constant index designator moves
+the next write to that position. Subsequent items continue from there, and
+the highest row used determines the inferred outer length.
+
+```c
+int m[][3] = {1, 2, 3, 4};          // {{1, 2, 3}, {4, 0, 0}}
+int grid[3][4] = {0};
+int a[] = {[2] = 100, [5] = 200};   // length 6
+int b[][3] = {[1][1] = 7, 8};       // {{0, 0, 0}, {0, 7, 8}}
+int (*rows)[3] = m;                 // rows + 1 points to the second row
+int *refs[2];                       // two pointer slots
+int *p = (int[]){10, 20};
+```
+
+An array compound literal is writable and addressable. Each occurrence has
+one object per invocation of the enclosing block. Re-evaluation initializes
+that object again. Pointers to it expire on block exit.
+
+For an array of length `N`, `&a[N]` equals `a + N`. Both can be compared or
+moved back into the array. Dereferencing them or forming `&a[N + 1]` fails.
+
 Whole arrays cannot be assigned or returned. A structure containing an array
 can be copied and returned by value.
 

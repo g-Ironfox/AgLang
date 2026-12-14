@@ -16,7 +16,7 @@ from examples.llm.aglang_llm import create_llm_module
 
 
 class LLMTests(unittest.TestCase):
-    source = (Path(__file__).parent / "examples" / "llm" / "llm.ag").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "examples" / "llm" / "llm.ag").read_text(encoding="utf-8")
 
     def response(self, payload=None, *, raw=None, status=200):
         response = Mock(status_code=status)
@@ -118,7 +118,7 @@ class LLMTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-m", "examples.llm.aglang_llm", "examples/llm/llm.ag", "--base-url",
                      f"http://127.0.0.1:{server.server_port}"],
-                    cwd=Path(__file__).parent, env={**os.environ, "DEEPSEEK_API_KEY": "test-key",
+                    cwd=Path(__file__).resolve().parents[1], env={**os.environ, "DEEPSEEK_API_KEY": "test-key",
                                                   "NO_PROXY": "127.0.0.1"},
                     capture_output=True, text=True, timeout=15,
                 )
@@ -136,7 +136,7 @@ class LLMTests(unittest.TestCase):
         env.pop("DEEPSEEK_API_KEY", None)
         result = subprocess.run(
             [sys.executable, "-m", "examples.llm.aglang_llm", "examples/llm/llm.ag"],
-            cwd=Path(__file__).parent, env=env, capture_output=True, text=True, timeout=15,
+            cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=15,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("set DEEPSEEK_API_KEY", result.stderr)

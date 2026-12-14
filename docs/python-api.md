@@ -99,10 +99,15 @@ before using them in host fields. Register only the modules a script needs.
 The same mapping applies to parameters and results in either direction.
 Array parameters such as `int items[]` and `int items[3]` use the `int *`
 signature. Register a pointer, bind with `vm.function`, and pass an `AgRef`
-plus an explicit length. For `int rows[][3]`, use `Type("Pointer", row)`
+plus an explicit length. For `int rows[][3]` or `int (*rows)[3]`, use `Type("Pointer", row)`
 where `row = Type("Array", Type("int"), 3)`. Create the buffer with
 `vm.array(row, [[1, 2, 3], [4, 5, 6]])`. Functions can return a structure
 containing an array. Direct array returns are rejected.
+
+An `AgRef` borrowed from an array compound literal expires when its AgLang
+block exits. For a live array of length `N`, `&a[N]` can cross the boundary
+as a reference with `len(ref) == 0`. Reading or writing through it raises
+`AgError`.
 
 Structures and embedded arrays are copied recursively. Pointer fields retain their
 identity and lifetime. A Python integer cannot serve as an address.

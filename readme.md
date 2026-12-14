@@ -57,7 +57,11 @@ callbacks use [UTF-8 buffers](docs/python-api.md#utf-8-buffers) via `AgRef`.
 Use `int a[4]` for zero-initialized storage, `int a[] = {1, 2, 3}` for an
 inferred length, and `int m[2][3]` for a matrix. Compute the element count
 with `sizeof(a) / sizeof(a[0])` before passing `a` to a function. Array
-parameters decay to pointers. The [LLM example](examples/llm/llm.ag) passes
+parameters decay to pointers. `int (*p)[3] = m` points to the first row.
+Bounds accept constant arithmetic and `sizeof`. Use `int m[][2] = {1, 2, 3, 4}`
+for row-major initialization, `int a[] = {[5] = 42}` for sparse initialization,
+and `(int[]){1, 2}` for a writable array with block lifetime.
+The [LLM example](examples/llm/llm.ag) passes
 a message buffer and its count to Python. See [array semantics](docs/language-design.md#arrays)
 for bounds, pointer arithmetic, and the VM's logical sizes.
 

@@ -7,7 +7,7 @@ from examples.react.react_demo import create_react_module, scripted_model
 
 
 class ExampleTests(unittest.TestCase):
-    react_source = (Path(__file__).parent / "examples" / "react" / "react.ag").read_text(encoding="utf-8")
+    react_source = (Path(__file__).resolve().parents[1] / "examples" / "react" / "react.ag").read_text(encoding="utf-8")
 
     def run_react(self, model):
         trace = []
