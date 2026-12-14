@@ -25,7 +25,7 @@ This guide covers the C-style AgLang language: `int`, `bool`, `str`, C-style arr
 ```c
 struct AgentState {
     int energy;
-    int visited[];
+    int visited[3];
 }
 
 int clamp_energy(int value) {
@@ -39,10 +39,9 @@ int clamp_energy(int value) {
 }
 
 AgentState spend_energy(AgentState state, int cost) {
-    return (AgentState){
-        .energy = clamp_energy(state.energy - cost),
-        .visited = state.visited
-    };
+    AgentState next = state;
+    next.energy = clamp_energy(state.energy - cost);
+    return next;
 }
 
 int main() {
@@ -71,7 +70,7 @@ An embedded module may omit `main`. Python can load it with
 `aglang.compile(source, modules=...)` and bind a named source function with
 `program.function(name)` for value-only signatures. To share pointers across
 calls, create a VM with `program.create_vm()` and bind `vm.function(name)`.
-Both directions map structures to dictionaries and arrays to lists. Copying
+Both directions map structures to dictionaries and fixed array fields to lists. Array parameters use pointers. Copying
 an aggregate copies its pointer fields while preserving their targets. Each
 call from Python starts with its own execution budget. See the
 [Python embedding guide](python-api.md) for examples and ownership rules.
@@ -89,10 +88,10 @@ Use descriptive names such as `spend_energy` for functions and `AgentState` for 
 The following names are reserved:
 
 ```text
-import struct const if else while for break continue return true false int bool str void NULL alloc free
+import struct const if else while for break continue return true false int bool str void NULL alloc free sizeof
 ```
 
-The built-ins `str_len` and `array_len` and internal type names `List`, `Pointer`, and `Null` are reserved.
+The built-in `str_len` and internal type names `Array`, `Pointer`, and `Null` are reserved.
 
 ### Comments and punctuation
 
@@ -123,13 +122,13 @@ Variable declarations, assignments, function-call statements, returns, and struc
 | `int` | Signed 64-bit integers |
 | `bool` | `true` or `false` |
 | `str` | Immutable UTF-8 text |
-| `T[]` | A bounded ordered sequence of elements of type `T` |
+| `T a[N]` | An array of `N` elements of type `T` |
 | `T *` | A typed address in this VM or `NULL` |
 | A structure name | A value containing the structure's declared fields |
 
 `void` marks a function that returns no value. It is not a value type and cannot be used for variables, parameters, fields, or array elements.
 
-Types must match exactly. Only pointers accept `NULL`. Local declarations require initializers and structure literals must provide every field. `alloc(T)` initializes the allocated storage recursively. In particular, an integer is not a Boolean and cannot be used directly as a condition.
+Types must match exactly. Only pointers accept `NULL`. Non-array locals require initializers and structure literals must provide every field. `alloc(T)` initializes the allocated storage recursively. In particular, an integer is not a Boolean and cannot be used directly as a condition.
 
 ```c
 int count = 3;
@@ -146,15 +145,15 @@ The minus sign is a unary operator. The direct spelling `-9223372036854775808` i
 
 ### Value semantics
 
-Assignments, arguments, and return values have value semantics. Updating a copy of an array or structure does not update the original. Copying a pointer, including a pointer field in a copied structure, copies the address rather than the pointed-to object.
+Assignments, arguments, and return values have value semantics. Updating the array fields of a copied structure leaves the original unchanged. Copying a pointer, including a pointer field in a copied structure, copies the address rather than the pointed-to object.
 
 ### Pointers
 
 Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write the target, and `p->field` as shorthand for `(*p).field`. A structure may refer to itself through a pointer field but cannot contain itself by value. `NULL` is the only null pointer literal, and pointers cannot be implicitly converted to integers or booleans.
 
-`&` accepts mutable locals, their fields, and locations reached through a valid pointer. Immutable bindings (including parameters) and elements of array values are not addressable. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
+`&` accepts mutable locals, their fields, and locations reached through a valid pointer. Mutable array elements are addressable. Immutable bindings (including parameters) cannot be addressed directly. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
 
-`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, an empty string or array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
+`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, an empty string, a recursively initialized array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
 
 Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Each VM owns its heap. `run()` and `program.function()` create a temporary VM per invocation. The latter rejects pointers anywhere in its public signature. `vm.function()` and typed host callbacks exchange pointers as `AgRef` and `NULL` as `None`, including inside aggregate values. Each reference must belong to the same live VM and match the declared target type.
 
@@ -184,7 +183,7 @@ so a non-null pointer may still have expired. For a recursive structure, see
 
 ## Variables and scope
 
-The preferred C-style declaration is a type followed by a name. Declarations require an initializer:
+The preferred C-style declaration is a type followed by a name. Only fixed-size arrays can omit the initializer.
 
 ```c
 int step = 2;
@@ -309,37 +308,58 @@ Structures use nominal typing: two different structure declarations are differen
 
 ## Arrays
 
-`T[]` contains elements of one declared type. `T` may be a primitive value type, a structure, or a pointer. Nested arrays such as `int[][]` are supported when their element types are valid.
-
 ```c
-int numbers[] = { 10, 20, 30 };
-str names[] = { "Ada", "Lin" };
-int empty[] = {};
-```
-
-Array declarations use `[]`; fixed-size array declarations such as `int values[4]` are intentionally not supported. An empty `{}` is valid only when the declaration already supplies the element type.
-
-An array parameter such as `int values[]` receives an array value. `array_len(values)`
-reads its length. A pointer parameter such as `int *values` receives a shared
-location. Pass a separate count for a buffer. `array_len` rejects pointers.
-`int *refs[]` is an array of pointers. For example, `refs[0] = &x` changes the
-first pointer in a mutable array, while `*refs[0] = 2` changes its target.
-
-Indices start at zero and have type `int`.
-
-```c
-int sum(int values[]) {
+int sum(int values[], int count) {
     int total = 0;
-    for (int index = 0; index < array_len(values); index++) {
-        total += values[index];
-    }
+    for (int i = 0; i < count; i++) { total += values[i]; }
     return total;
+}
+
+int main() {
+    int values[] = {10, 20, 12};
+    int count = sizeof(values) / sizeof(values[0]);
+    return sum(values, count);
 }
 ```
 
-A negative index or an index greater than or equal to the array length causes a runtime error. No element is returned after that error.
+Array dimensions are positive decimal integer literals. Only the outer bound
+may be omitted in a local declaration with a nonempty brace initializer.
+`int a[4] = {1, 2}` fills the last two slots with zero. `int a[4]` initializes
+all four to zero. Other types use the same defaults as `alloc`. Too many
+initializers, variable bounds and unsized structure fields are errors.
 
-Arrays support indexed assignment when their root variable is mutable. Slicing, concatenation, appending, deletion, and equality comparison are not supported. All array operations remain bounded by the host's resource limits.
+For multiple dimensions, use one brace group per row. `int m[][3] = {{1}, {2}}`
+creates two rows of three integers. `int *refs[2]` creates two pointer slots.
+Whole arrays cannot be assigned or returned. A structure containing an array
+can be copied and returned by value.
+
+### Parameters and addresses
+
+`int a[]` and `int a[4]` in a parameter list both declare `int *a`. Pass the
+length separately. A parameter `int m[][3]` points to a row of three integers.
+Only the outer dimension decays. Each row has its own bounds.
+
+A mutable array decays to a pointer to its first element in pointer contexts.
+`int *p = a` and `int *p = &a[0]` give the same address. Writes through `p`
+change `a`. Immutable arrays can be indexed for reading but cannot yield a
+writable pointer. A local array expires when its enclosing scope ends.
+
+`p + i`, `i + p`, `p - i`, `p += i`, `p -= i`, `p++` and `p--` move by elements.
+Subtraction and ordering of two pointers require the same buffer. A pointer
+may advance one position past the last element for a loop comparison. Reading
+or writing there is an error. An interior pointer may move back toward the
+first element. `p[i]` checks the resulting position.
+
+### Size of a type or expression
+
+`sizeof` never evaluates its operand. In the declaring scope, `sizeof(a)` is
+the size of the entire array. Inside `sum` above, `sizeof(values)` is the size
+of a pointer. `sizeof(int[2][3])` equals `6 * sizeof(int)`.
+
+The VM defines logical byte sizes independently of Python object sizes.
+`bool` takes one byte. `int`, pointers and string handles take eight bytes.
+A structure sums its field sizes without padding, with a minimum of one byte.
+These sizes do not affect the execution and allocation budgets.
 
 ## Strings
 
@@ -379,9 +399,9 @@ The following table lists operators from highest to lowest precedence:
 | Level | Operators | Operands |
 | --- | --- | --- |
 | Postfix | `f(...)`, `.field`, `->field`, `[index]` | Function call, field access, pointer field access, array indexing |
-| Unary | `!`, `-`, `&`, `*` | Boolean negation, integer negation, address of a mutable location, pointer dereference |
+| Unary | `sizeof`, `!`, `-`, `&`, `*` | Size, Boolean negation, integer negation, address of a mutable location, pointer dereference |
 | Multiplicative | `*`, `/`, `%` | Two `int` values |
-| Additive | `+`, `-` | Two `int` values; `+` also accepts two strings |
+| Additive | `+`, `-` | Integer arithmetic, string concatenation, pointer offsets and differences |
 | Ordering | `<`, `<=`, `>`, `>=` | Two `int` values |
 | Equality | `==`, `!=` | Matching comparable types |
 | Logical AND | `&&` | Two `bool` values |
@@ -411,12 +431,12 @@ Division or remainder by zero is a runtime error. Both `-9223372036854775808 / -
 `&&` evaluates its right operand only when the left operand is `true`. `||` evaluates its right operand only when the left operand is `false`.
 
 ```c
-bool starts_with_zero(int values[]) {
-    return array_len(values) > 0 && values[0] == 0;
+bool starts_with_zero(int values[], int count) {
+    return count > 0 && values[0] == 0;
 }
 ```
 
-An empty array is safe in this example because the index expression is not evaluated.
+Passing `NULL` with a count of zero is safe in this example because the index expression is not evaluated.
 
 ## Control flow
 
@@ -452,20 +472,17 @@ int count_to(int limit) {
 
 ## Built-in functions
 
-The language provides two pure length functions:
+The string length function counts UTF-8 bytes.
 
 | Call | Result |
 | --- | --- |
 | `str_len(text)` | UTF-8 byte length of a `str`, as `int` |
-| `array_len(values)` | Number of elements in any supported `T[]`, as `int` |
-
-Both return zero for an empty value. Their arguments are checked statically. `array_len` accepts each supported array element type as a built-in operation; it does not enable user-defined generic functions or function overloading.
 
 ```c
 int main() {
     str title = "agent";
     bool flags[] = {true, false};
-    return str_len(title) + array_len(flags);
+    return str_len(title) + sizeof(flags) / sizeof(flags[0]);
 }
 ```
 
@@ -518,7 +535,7 @@ AgLang uses a function-oriented C-style model, not an object-oriented language. 
 The following features are not supported:
 
 - Classes, methods, inheritance, interfaces, or operator overloading.
-- Pointer arithmetic, array-to-pointer decay, raw addresses, `void *`, or function pointers.
+- Variable-length arrays, raw addresses, `void *`, or function pointers.
 - Floating-point numbers, character values, tuples, enums, or union types.
 - User-defined generics, function overloading, function values, or anonymous functions.
 - Global mutable state, source-file imports, packages, macros, or dynamic loading.

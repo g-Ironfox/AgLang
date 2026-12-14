@@ -31,7 +31,10 @@ def create_react_module(model=scripted_model, *, report=print):
             )},
             {"role": "user", "content": question},
         ]
-        for turn in history[:count]:
+        if history is None or not 0 <= count <= len(history):
+            raise AgError("invalid history count")
+        for i in range(count):
+            turn = history[i]
             messages.extend([
                 {"role": "assistant", "content": json.dumps({
                     "action": "lookup", "argument": turn["argument"],
@@ -61,7 +64,7 @@ def create_react_module(model=scripted_model, *, report=print):
             "ReactTurn": {"argument": text, "observation": text},
         },
         functions={
-            "next_step": HostFunction((text, Type("List", Type("ReactTurn")), Type("int")),
+            "next_step": HostFunction((text, Type("Pointer", Type("ReactTurn")), Type("int")),
                                       Type("ReactStep"), next_step),
             "lookup": HostFunction((text,), text, lookup),
             "report": HostFunction((text, text), Type("void"),
@@ -81,9 +84,9 @@ def main():
             key = os.environ.get("DEEPSEEK_API_KEY")
             if not key:
                 parser.error("set DEEPSEEK_API_KEY to enable --live")
-            from examples.llm.aglang_llm import create_llm_module
+            from examples.llm.aglang_llm import create_chat_client
 
-            chat = create_llm_module(key).functions["llm_chat"].implementation
+            chat = create_chat_client(key)
 
             def model(messages):
                 return chat({"model": args.model, "max_tokens": 512}, messages)

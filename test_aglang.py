@@ -35,9 +35,9 @@ class InterpreterTests(unittest.TestCase):
     def test_c_style_declarations_arrays_and_control_flow(self):
         self.assertEqual(run('''
             struct Point { int x; int y; }
-            int sum(int values[]) {
+            int sum(int values[], int count) {
                 int total = 0;
-                for (int i = 0; i < array_len(values); i++) {
+                for (int i = 0; i < count; i++) {
                     if (i == 1) continue;
                     total += values[i];
                 }
@@ -45,7 +45,7 @@ class InterpreterTests(unittest.TestCase):
             }
             int main() {
                 int values[] = {1, 2, 3, 4};
-                Point point = { .x = sum(values), .y = values[0] };
+                Point point = { .x = sum(values, sizeof(values) / sizeof(values[0])), .y = values[0] };
                 values[0] = 9;
                 point.y++;
                 return point.x + point.y;
@@ -68,10 +68,10 @@ class InterpreterTests(unittest.TestCase):
     def test_arrays_strings_and_short_circuit(self):
         self.assertEqual(run('''
             int main() {
-                int empty[] = {};
+                int *empty = NULL;
                 int values[] = {10, 20,};
                 str text = "中" + "\\n";
-                if (array_len(empty) > 0 && empty[0] == 0) { return 99; }
+                if (empty != NULL && empty[0] == 0) { return 99; }
                 if (true || 1 / 0 == 0) { return values[1] + str_len(text); }
                 return 0;
             }
@@ -114,8 +114,8 @@ class InterpreterTests(unittest.TestCase):
             'int f(int n) { n = 1; return n; } int main() { return f(2); }',
             'int f(int n, int n) { return n; } int main() { return 0; }',
             'int main() { bool a[] = {1, true}; return 0; }',
-            'int main() { int a[] = {1}; if (a == a) { return 1; } return 0; }',
-            'struct A { int a[]; } int main() { A a = { .a = {1} }; if (a == a) { return 1; } return 0; }',
+            'int main() { int a[] = {1}; if (a == 1) { return 1; } return 0; }',
+            'struct A { int a[1]; } int main() { A a = { .a = {1} }; if (a == a) { return 1; } return 0; }',
             'struct A { int x; } int main() { A a = { .x = 1, .x = 2 }; return 0; }',
             'struct A { int x; } int main() { A a = { }; return 0; }',
             'struct A { A x; } int main() { return 0; }',

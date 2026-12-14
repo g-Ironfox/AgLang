@@ -97,7 +97,7 @@ class VMTests(unittest.TestCase):
         with self.assertRaises(AgError): captured[0].read()
 
     def test_nested_host_signatures_and_null(self):
-        host = HostModule({'Box': {'refs': Type('List', PTR)}}, {
+        host = HostModule({'Box': {'refs': Type('Array', PTR, 2)}}, {
             'echo': HostFunction((Type('Box'),), Type('Box'), lambda box: box),
         })
         program = compile('import host; Box pass_box(Box b) { return echo(b); }', modules={'host': host})
@@ -105,7 +105,7 @@ class VMTests(unittest.TestCase):
             echo = vm.function('pass_box')
             data = {'refs': [vm.alloc('int'), None]}
             self.assertEqual(echo(data), data)
-            with self.assertRaises(AgError): echo({'refs': [1]})
+            with self.assertRaises(AgError): echo({'refs': [1, None]})
 
     def test_arena_cleanup_on_error_and_early_free(self):
         with compile('').create_vm(memory_limit=3) as vm:

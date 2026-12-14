@@ -12,8 +12,8 @@ import requests
 from aglang import AgError, HostFunction, HostModule, Type, run
 
 
-def create_llm_module(api_key: str, *, base_url: str = "https://api.deepseek.com",
-                      timeout: float = 60, max_response_bytes: int = 1_000_000) -> HostModule:
+def create_chat_client(api_key: str, *, base_url: str = "https://api.deepseek.com",
+                      timeout: float = 60, max_response_bytes: int = 1_000_000):
     """Bind credentials and network policy without exposing them to AgLang."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key must be a nonempty string")
@@ -74,13 +74,24 @@ def create_llm_module(api_key: str, *, base_url: str = "https://api.deepseek.com
             raise AgError("llm_chat received no text content")
         return message["content"]
 
+    return llm_chat
+
+
+def create_llm_module(api_key: str, **options) -> HostModule:
+    chat = create_chat_client(api_key, **options)
+
+    def llm_chat(config, messages, count):
+        if config is None or messages is None or not 0 < count <= len(messages):
+            raise AgError("llm_chat requires config and a valid message count")
+        return chat(config.read(), [messages[i] for i in range(count)])
+
     return HostModule(
         structs={
             "LLMConfig": {"model": Type("str"), "max_tokens": Type("int")},
             "LLMMessage": {"role": Type("str"), "content": Type("str")},
         },
         functions={"llm_chat": HostFunction(
-            (Type("LLMConfig"), Type("List", Type("LLMMessage"))), Type("str"), llm_chat,
+            (Type("Pointer", Type("LLMConfig")), Type("Pointer", Type("LLMMessage")), Type("int")), Type("str"), llm_chat,
         )},
     )
 

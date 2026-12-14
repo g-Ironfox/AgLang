@@ -6,6 +6,6 @@ int main() {
         (LLMMessage){ .role = "system", .content = "Answer briefly." },
         (LLMMessage){ .role = "user", .content = "What is an interpreter?" }
     };
-    str answer = llm_chat(config, messages);
+    str answer = llm_chat(&config, messages, sizeof(messages) / sizeof(messages[0]));
     return str_len(answer);
 }

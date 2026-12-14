@@ -91,18 +91,25 @@ before using them in host fields. Register only the modules a script needs.
 | `bool` | `Type("bool")` | `bool` |
 | `str` | `Type("str")` | UTF-8 encodable `str` |
 | `State` | `Type("State")` | `dict` with exactly the declared fields |
-| `int[]` | `Type("List", Type("int"))` | `list` copied by value, possibly empty |
+| `int items[3]` inside a structure | `Type("Array", Type("int"), 3)` | A copied `list` of exactly three integers |
 | `int *` | `Type("Pointer", Type("int"))` | Live `AgRef` to `int` in this VM, or `None` for `NULL` |
 | `void` | `Type("void")` | `None` as a result |
 
 The same mapping applies to parameters and results in either direction.
-Structures and arrays are copied recursively. Pointer fields retain their
+Array parameters such as `int items[]` and `int items[3]` use the `int *`
+signature. Register a pointer, bind with `vm.function`, and pass an `AgRef`
+plus an explicit length. For `int rows[][3]`, use `Type("Pointer", row)`
+where `row = Type("Array", Type("int"), 3)`. Create the buffer with
+`vm.array(row, [[1, 2, 3], [4, 5, 6]])`. Functions can return a structure
+containing an array. Direct array returns are rejected.
+
+Structures and embedded arrays are copied recursively. Pointer fields retain their
 identity and lifetime. A Python integer cannot serve as an address.
 
 ## Allocate and access storage
 
 - `vm.alloc(ty, count=1)` initializes a positive number of elements. Initial
-  values are zero, `False`, empty text, an empty array, `NULL`, or a structure
+  values are zero, `False`, empty text, a recursively initialized array, `NULL`, or a structure
   whose fields follow these rules.
 - `vm.array(ty, values)` copies a nonempty Python list into VM storage. Later
   changes to the buffer leave the original Python list unchanged. Both methods

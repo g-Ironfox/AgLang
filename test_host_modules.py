@@ -59,17 +59,16 @@ class HostModuleTests(unittest.TestCase):
                 run('import demo; int main() { move((Point){ .x = 1 }); return 0; }',
                     modules={"demo": self.module(callback, Type("str"))})
 
-    def test_void_and_list_results(self):
+    def test_void_and_array_arguments(self):
         def change(values):
             values[0] = 9
-            return values
         module = HostModule({}, {
-            "change": HostFunction((Type("List", Type("int")),), Type("List", Type("int")), change),
+            "change": HostFunction((Type("Pointer", Type("int")),), Type("void"), change),
             "noop": HostFunction((), Type("void"), lambda: None),
         })
         self.assertEqual(run('''import demo; int main() {
-            int xs[] = {1}; int ys[] = change(xs);
-            noop(); return xs[0] + ys[0]; }''', modules={"demo": module}), 10)
+            int xs[] = {1}; change(xs);
+            noop(); return xs[0]; }''', modules={"demo": module}), 9)
 
     def test_embedding_round_trip(self):
         received = []
@@ -81,7 +80,7 @@ class HostModuleTests(unittest.TestCase):
 
         integer = Type('int')
         observation = Type('Observation')
-        engine = HostModule({'Observation': {'ids': Type('List', integer)}}, {
+        engine = HostModule({'Observation': {'ids': Type('Array', integer, 1)}}, {
             'query': HostFunction((observation,), observation, query),
         })
         source = '''import engine;

@@ -27,23 +27,23 @@ class PointerTests(unittest.TestCase):
             }
         '''), 32)
 
-    def test_array_values_are_copied_on_write(self):
+    def test_array_pointers_alias_elements(self):
         self.assertEqual(run('''
             int main() {
                 int items[] = {10, 20};
-                int other[] = items;
+                int *other = items;
                 items[0] = 22;
                 return items[0] + other[0];
             }
-        '''), 32)
+        '''), 44)
 
     def test_null_and_zero_initialization(self):
         self.assertEqual(run('''
-            struct Value { int n; bool b; str text; int items[]; Value *next; }
+            struct Value { int n; bool b; str text; int items[2]; Value *next; }
             Value *nothing() { return NULL; }
             int main() {
                 Value *v = alloc(Value);
-                if (v->n != 0 || v->b || v->text != "" || array_len(v->items) != 0
+                if (v->n != 0 || v->b || v->text != "" || v->items[1] != 0
                     || NULL != v->next || nothing() != NULL) { return 1; }
                 free(v);
                 free(NULL);
@@ -64,9 +64,9 @@ class PointerTests(unittest.TestCase):
             ('int *f() { int x = 1; return &x; }', 'cannot return address of local'),
             ('struct S { S field; }', 'recursive value field'),
             ('int main() { const int x = 1; int *p = &x; return 0; }', 'immutable'),
-            ('int main() { int a[] = {1}; int *p = &a[0]; return 0; }', 'not addressable'),
+            ('int main() { int a[] = {1}; int *p = &a[2]; return 0; }', 'out of range'),
             ('int main() { int *p = 0; return 0; }', r'expected int\*'),
-            ('int main() { int *p = NULL; p++; return 0; }', 'expected int'),
+            ('int main() { int *p = NULL; p++; return 0; }', 'null pointer'),
         ]
         for source, message in cases:
             with self.subTest(source=source), self.assertRaisesRegex(AgError, message):
@@ -75,7 +75,7 @@ class PointerTests(unittest.TestCase):
     def test_temporary_function_rejects_pointers_recursively(self):
         program = compile('''
             struct Inner { int *p; }
-            struct Outer { Inner items[]; }
+            struct Outer { Inner items[1]; }
             void consume(Outer input) {}
             Outer produce() { return (Outer){ .items = {} }; }
         ''')

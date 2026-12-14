@@ -41,9 +41,18 @@ arguments exit with status 2.
 
 The implementation supports C-style declarations, arrays, structures, functions,
 lexical scopes, `if`/`while`/`for`, `break`/`continue`, compound assignments,
-typed pointers, checked 64-bit arithmetic, and length built-ins. External host
+typed pointers, checked 64-bit arithmetic, `sizeof`, and `str_len`. External host
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
+
+### Arrays
+
+Use `int a[4]` for zero-initialized storage, `int a[] = {1, 2, 3}` for an
+inferred length, and `int m[2][3]` for a matrix. Compute the element count
+with `sizeof(a) / sizeof(a[0])` before passing `a` to a function. Array
+parameters decay to pointers. The [LLM example](examples/llm/llm.ag) passes
+a message buffer and its count to Python. See [array semantics](docs/language-design.md#arrays)
+for bounds, pointer arithmetic, and the VM's logical sizes.
 
 ### Embedding in Python
 
@@ -80,7 +89,7 @@ assert decide({"hp": 35}) == {"target": 42, "retreat": False}
 
 Binding can check the exact declared parameter and return types. Every Python
 call starts a fresh execution budget. Both directions use dictionaries for
-structures, lists for arrays, and `None` for `void` results. Fields and types
+structures, lists for fixed array fields, and `None` for `void` results. Fields and types
 must match exactly, and nested aggregates are copied rather than shared.
 
 ### Sharing memory with Python
@@ -194,8 +203,8 @@ IDs are internal to one parsed program, not persistent module identifiers.
 Each `HostFunction` declares a tuple of parameter `Type` objects, a return
 `Type`, and a Python callable. Structure declarations in `HostModule.structs`
 are ordered: fields may reference primitives and previously declared structures.
-The callable receives structures as Python dictionaries and arrays as Python
-lists; return values use the same representation (`None` for `void`).
+The callable receives structures as dictionaries and array parameters as
+`AgRef` pointers. Fixed array fields map to exact-length lists. Use `None` for `void` results.
 Arguments and results are copied by value. Pointer values share their targets. Host callbacks are trusted code, not isolated by the interpreter.
 Their internal work and external effects require host-enforced budgets;
 `requests` timeouts bound network inactivity, not total execution time. No

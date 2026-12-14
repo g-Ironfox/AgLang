@@ -80,7 +80,26 @@ assert run(source, modules={"tools": tools}) == 42
 - `ref.read()` 和 `ref.write(value)` 读写目标。`ref[i]` 读写元素，`ref.offset(i)` 和 `ref.field(name)` 返回引用。`len(ref)` 给出剩余元素数，`ref.type` 给出目标类型，`ref.valid` 检查引用是否仍然有效。
 - 只能在同一 VM 内使用类型匹配的有效引用。Python 用 `vm.free(ref)` 释放自己分配的基址，AgLang 用 `free(p)` 释放 `alloc(T)` 的结果。局部变量在作用域结束时失效，关闭 VM 后所有引用失效。
 - 可选工具 `from aglang_arena import Arena` 提供 `with Arena(vm) as frame`。退出时它会释放 `frame.alloc()` 和 `frame.array()` 创建的剩余对象，即使中途抛出异常也会清理。需要跨帧保留的数据直接用 `vm.alloc()` 分配。
-- 当前 `T[]` 是数组值，使用 `array_len` 取长度。`T *` 可用 `p[i]` 访问共享缓冲区，需要另传长度。暂不支持 `T a[10]`、数组自动退化和 `p + i`。
+
+## 定长数组和指针
+
+```c
+int sum(int a[], int count) {
+    int total = 0;
+    for (int i = 0; i < count; i++) { total += a[i]; }
+    return total;
+}
+
+int main() {
+    int a[] = {10, 20, 12};
+    return sum(a, sizeof(a) / sizeof(a[0]));
+}
+```
+
+- `int a[4]` 自动清零，`int a[4] = {1, 2}` 补齐两个零。多维数组可写 `int m[][3] = {{1}, {2}}`。显式维度只接受正整数字面量。
+- 函数参数 `int a[]` 和 `int a[4]` 都按 `int *a` 处理。请在调用方计算长度并传入。函数内的 `sizeof(a)` 只返回指针大小。`sizeof` 使用 VM 定义的逻辑字节数。
+- `int *p = a` 等同于 `int *p = &a[0]`。指针按元素偏移，允许指向末尾后一位以便比较，解引用时仍检查边界。数组不能整体赋值或直接返回。
+- Python 注册数组参数使用 `Type("Pointer", Type("int"))`，调用时传入 `AgRef`。结构体内的 `int a[4]` 使用 `Type("Array", Type("int"), 4)`，对应恰好四个元素的 Python 列表。
 
 ## 运行示例与测试
 
