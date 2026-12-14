@@ -1,7 +1,7 @@
 import react;
 
 int main() {
-    char *question = "Can I visit the museum on Tuesday, and what does entry cost?";
+    const char *question = "Can I visit the museum on Tuesday, and what does entry cost?";
     ReactTurn history[3];
     char arguments[3][4096];
     char observations[3][256];

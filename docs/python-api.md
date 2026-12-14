@@ -94,7 +94,20 @@ before using them in host fields. Register only the modules a script needs.
 | `State` | `Type("State")` | `dict` with exactly the declared fields |
 | `int items[3]` inside a structure | `Type("Array", Type("int"), 3)` | A copied `list` of exactly three integers |
 | `int *` | `Type("Pointer", Type("int"))` | Live `AgRef` to `int` in this VM, or `None` for `NULL` |
+| `const int *` | `Type("Pointer", Type("int", const=True))` | Read-only `AgRef` or `None` |
+| `int *const` | `Type("Pointer", Type("int"), const=True)` | Fixed pointer binding with a writable target |
 | `void` | `Type("void")` | `None` as a result |
+
+For exact signature checks, place `const=True` at the declared level. For
+`const int rows[][3]`, the pointed-to row is `Type("Array", Type("int", const=True), 3)`.
+A writable reference can be passed to a read-only parameter. A read-only
+reference cannot be passed or returned as a writable pointer. This applies in
+both directions, including callbacks and pointer fields.
+
+Read-only views reject `write`, item assignment and `write_cstr`. `offset`
+and `field` preserve the restriction. Other writable aliases remain usable.
+For a pointer field in a read-only structure, the stored pointer cannot be
+replaced, but the pointee follows the field's own declared type.
 
 The same mapping applies to parameters and results in either direction.
 Array parameters such as `int items[]` and `int items[3]` use the `int *`

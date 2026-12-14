@@ -159,6 +159,20 @@ class Type:
     name: str
     element: Type | None = None
     length: int | Expr | None = None
+    const: bool = False
+
+    def qualified(self, const=True):
+        # An array's qualification belongs to its elements, through all rows.
+        if self.name == "Array": return replace(self, element=self.element.qualified(const))
+        return self if self.const == const else replace(self, const=const)
+
+    def accepts_target(self, actual):
+        # Only the immediate pointed-to object may gain const. In particular,
+        # int ** cannot become const int ** through this conversion.
+        return self == actual or self == actual.qualified()
+
+    def member(self, field):
+        return field.qualified() if self.const else field
 
     def __str__(self):
         if self.name == "Array":
@@ -167,8 +181,8 @@ class Type:
                 suffix += f"[{base.length or ''}]"
                 base = base.element
             return f"{base}{suffix}"
-        if self.name == "Pointer": return f"{self.element}*"
-        return self.name
+        if self.name == "Pointer": return f"{self.element}*" + (" const" if self.const else "")
+        return ("const " if self.const else "") + self.name
 
 
 @dataclass(frozen=True)
@@ -180,6 +194,18 @@ class Function:
     body: Stmt | None = None
     implementation: Callable[..., object] | None = None
     builtin: bool = False
+
+
+def writable(ty, structs):
+    # Replacing a whole aggregate must not overwrite an embedded const field.
+    seen = set()
+    def visit(t):
+        if t.const: return False
+        if t.name == "Array": return visit(t.element)
+        if t.name not in structs or t.name in seen: return True
+        seen.add(t.name)
+        return all(visit(field) for field in structs[t.name].values())
+    return visit(ty)
 
 
 class Parser:
@@ -202,38 +228,47 @@ class Parser:
             raise AgError(f"{t.line}:{t.col}: reserved name {t.value}")
         return t.value
     def is_type_start(self):
-        return self.t.kind == "id" and self.t.value in self.known_types
-    def declarator(self, *, abstract=False):
+        return self.t.kind == "const" or (self.t.kind == "id" and self.t.value in self.known_types)
+    def qualifier(self):
+        found = False
+        while self.accept("const"): found = True
+        return found
+    def declarator(self, *, abstract=False, parameter=False):
         # Collect operators from the identifier out, then apply inside out.
         def operators():
-            stars = 0
-            while self.accept("*"): stars += 1
+            stars = []
+            while self.accept("*"): stars.append(("Pointer", None, self.qualifier()))
             if self.accept("("):
                 name, ops = operators()
                 self.take(")")
             else:
                 name, ops = None if abstract else self.name(), []
             while self.accept("["):
+                fixed = parameter and not ops and self.qualifier()
                 length = None if self.t.kind == "]" else self.expr()
                 self.take("]")
-                ops.append(("Array", length))
-            ops.extend([("Pointer", None)] * stars)
+                ops.append(("Array", length, fixed))
+            ops.extend(reversed(stars))
             return name, ops
 
-        ty = self.typ()
+        ty = self.base_type()
         name, ops = operators()
-        for kind, length in reversed(ops): ty = Type(kind, ty, length)
+        for kind, length, const in reversed(ops): ty = Type(kind, ty, length, const)
         return ty, name
 
-    def typ(self):
+    def base_type(self):
+        const = self.qualifier()
         token = self.take("id"); n = token.value
         if n not in self.known_types: raise AgError(f"{token.line}:{token.col}: type {n} must be declared before use")
-        ty = Type(n)
-        while self.accept("*"): ty = Type("Pointer", ty)
+        return Type(n, const=self.qualifier() or const)
+
+    def typ(self):
+        ty = self.base_type()
+        while self.accept("*"): ty = Type("Pointer", ty, const=self.qualifier())
         return ty
     def program(self):
         structs = {}
-        text = Type("Pointer", Type("char"))
+        text = Type("Pointer", Type("char", const=True))
         funcs = {
             "strlen": Function(0, "strlen", Type("int"), ((text, "s"),), builtin=True),
             "strcmp": Function(1, "strcmp", Type("int"), ((text, "a"), (text, "b")), builtin=True),
@@ -280,7 +315,7 @@ class Parser:
                 rt = self.typ(); n = self.name(); self.take("("); params = []
                 if self.t.kind != ")":
                     while True:
-                        params.append(self.declarator())
+                        params.append(self.declarator(parameter=True))
                         if not self.accept(","): break
                 self.take(")"); body = self.block()
                 body.value = (set(funcs) | {n}, set(structs))
@@ -302,8 +337,6 @@ class Parser:
         self.take("}"); return Stmt("block", children=out, line=start.line)
     def declaration(self):
         t = self.t
-        mutable = True
-        if self.accept("const"): mutable = False
         typ, name = self.declarator()
         if self.accept("="):
             initializer = self.initializer() if self.t.kind == "{" else self.expr(self.ASSIGN)
@@ -311,7 +344,7 @@ class Parser:
             initializer = Expr("list", children=[], line=t.line)
         else:
             raise AgError(f"{self.t.line}:{self.t.col}: declarations require an initializer")
-        return Stmt("decl", (name, typ, mutable), [initializer], t.line)
+        return Stmt("decl", (name, typ), [initializer], t.line)
     def expression_statement(self):
         if self.t.kind == ";": return Stmt("empty", line=self.t.line)
         e = self.expr()
@@ -320,7 +353,7 @@ class Parser:
     def statement(self):
         t = self.t
         if self.t.kind == "{": return self.block()
-        if self.t.kind == "const" or self.is_type_start():
+        if self.is_type_start():
             result = self.declaration(); self.take(";"); return result
         if self.accept("if"):
             self.take("("); cond = self.expr(); self.take(")"); yes = self.statement(); no = None
@@ -331,7 +364,7 @@ class Parser:
             self.take("("); cond = self.expr(); self.take(")"); return Stmt("while", children=[cond, self.statement()], line=t.line)
         if self.accept("for"):
             self.take("(")
-            if self.t.kind == "const" or self.is_type_start(): init = self.declaration()
+            if self.is_type_start(): init = self.declaration()
             else: init = None if self.t.kind == ";" else self.expression_statement()
             self.take(";")
             cond = None if self.t.kind == ";" else self.expr()
@@ -395,7 +428,8 @@ class Parser:
         elif t.kind in ("&", "*"):
             e = Expr("address" if t.kind == "&" else "deref", children=[self.expr(self.PREFIX)], line=t.line)
         elif t.kind == "sizeof":
-            if self.t.kind == "(" and self.ts[self.i + 1].value in self.known_types and self.ts[self.i + 1].kind == "id":
+            if self.t.kind == "(" and (self.ts[self.i + 1].kind == "const" or
+                    (self.ts[self.i + 1].kind == "id" and self.ts[self.i + 1].value in self.known_types)):
                 self.take("(")
                 ty, _ = self.declarator(abstract=True)
                 self.take(")")
@@ -873,7 +907,7 @@ class Interpreter:
                 for x in s.children: self.exec(x,env)
             finally: self.leave_scope(env)
         elif s.op=="decl":
-            name,ty,mutable=s.value; v=self.eval(s.children[0],env)
+            name,ty=s.value; v=self.eval(s.children[0],env)
             self.check_value(ty,v)
             if any(name in scope for scope in env): raise AgError(f"duplicate or shadowed name {name}")
             env[-1][name]=Cell(v)
@@ -934,7 +968,7 @@ class Interpreter:
         self.tick(1)
         if ty.name == "Pointer":
             if value is None: return None
-            if not isinstance(value, AgRef) or value.type != ty.element:
+            if not isinstance(value, AgRef) or not ty.element.accepts_target(value.type):
                 raise AgError(f"{path}: expected AgRef to {ty.element} or None")
             return self.vm._location(value)
         if ty.name in self.structs:
@@ -989,7 +1023,7 @@ class Checker:
         if isinstance(ty, Type) and ty.name in ("Array", "Pointer"):
             element = self.resolve(ty.element, env)
             length = self.constant(ty.length, env) if isinstance(ty.length, Expr) else ty.length
-            ty = Type(ty.name, element, length)
+            ty = replace(ty, element=element, length=length)
             if incomplete and ty.name == "Array" and length is None: return ty
         self.type_exists(ty)
         return ty
@@ -1016,10 +1050,14 @@ class Checker:
             env = [{}]
             resolved = []
             for ty, pn in params:
+                # A qualifier inside the outer parameter brackets applies to
+                # the adjusted pointer, independently of its element type.
+                fixed = ty.name == "Array" and ty.const
+                if fixed: ty = replace(ty, const=False)
                 ty = self.resolve(ty, env, incomplete=True)
-                if ty.name == "Array": ty = Type("Pointer", ty.element)
+                if ty.name == "Array": ty = Type("Pointer", ty.element, const=fixed)
                 resolved.append((ty, pn))
-                env[0][pn] = (ty, False)
+                env[0][pn] = ty
             self.funcs[name] = replace(function, params=tuple(resolved))
             if len(env[0]) != len(params): raise AgError(f"duplicate parameter in {name}")
             for ty,pn in resolved:
@@ -1029,6 +1067,8 @@ class Checker:
             if rt.name != "void" and not self.returns(body): raise AgError(f"function {name} may not return {rt}")
     def type_exists(self, ty, allow_void=False):
         if not isinstance(ty, Type): raise AgError("expected a Type declaration")
+        if type(ty.const) is not bool: raise AgError("const must be bool")
+        if ty.const and ty.name == "Array": raise AgError("qualify the array element type")
         if ty.name == "Array":
             if type(ty.length) is not int or not 1 <= ty.length <= 1_000_000:
                 raise AgError("expected a positive fixed array length")
@@ -1069,11 +1109,11 @@ class Checker:
             for x in s.children: self.stmt(x,env,rt)
             env.pop()
         elif s.op=="decl":
-            n, t, mutable = s.value
+            n, t = s.value
             t = self.initialize(t, s.children[0], env)
-            s.value = (n, t, mutable)
+            s.value = (n, t)
             if any(n in scope for scope in env) or n in self.funcs or n in self.structs: raise AgError(f"line {s.line}: duplicate or shadowed name {n}")
-            env[-1][n]=(t,s.value[2])
+            env[-1][n] = t
         elif s.op == "empty": return
         elif s.op=="expr": self.expr(s.children[0],env)
         elif s.op=="return":
@@ -1116,6 +1156,11 @@ class Checker:
             if target.op == "name": raise AgError(f"line {e.line}: cannot return address of local {target.value}")
 
     def same(self,a,b,line):
+        a, b = a.qualified(False), b.qualified(False)
+        if a.name == b.name == "Pointer":
+            if a.element.accepts_target(b.element): return
+            if b.element.accepts_target(a.element):
+                raise AgError(f"line {line}: cannot discard const from immutable target {b}")
         if a.name == "int" and b.name == "char": return
         if a.name == "Pointer" and b.name == "Null": return
         if a!=b: raise AgError(f"line {line}: expected {a}, got {b}")
@@ -1129,7 +1174,7 @@ class Checker:
         return ty
 
     def array_initializer(self, e, ty, env):
-        if ty.element == Type("char"):
+        if ty.element.name == "char":
             if e.op == "list" and len(e.children) == 1 and e.children[0].op == "string":
                 e.op, e.value, e.children = "string", e.children[0].value, None
             if e.op == "string":
@@ -1173,7 +1218,7 @@ class Checker:
                 target = level.element
                 if len(path) < depth or offset: continue
                 if target.name != "Array" or item.op == "list": break
-                if item.op == "string" and target.element == Type("char"): break
+                if item.op == "string" and target.element.name == "char": break
             self.same(target, self.expr_expected(item, target, env), item.line)
             writes.append((path, item))
             cursor += stride
@@ -1226,17 +1271,13 @@ class Checker:
         if e.op == "string" and address: return self.expr(e, env)
         if e.op == "name":
             for scope in reversed(env):
-                if e.value in scope:
-                    if not scope[e.value][1]:
-                        action = "take address of" if address else "assign"
-                        raise AgError(f"line {line}: cannot {action} immutable variable {e.value}")
-                    return scope[e.value][0]
+                if e.value in scope: return scope[e.value]
             raise AgError(f"line {line}: unknown variable {e.value}")
         if e.op == "field":
             base = self.lvalue(e.children[0], env, line, address=address)
             if base.name not in self.structs or e.value not in self.structs[base.name]:
                 raise AgError(f"line {line}: unknown field {e.value} on {base}")
-            return self.structs[base.name][e.value]
+            return base.member(self.structs[base.name][e.value])
         if e.op == "index":
             base_type = self.expr(e.children[0], env)
             if base_type.name == "Pointer":
@@ -1271,12 +1312,14 @@ class Checker:
         if e.op == "free":
             ty = self.expr(e.children[0], env)
             if ty.name not in ("Pointer", "Null"): raise AgError(f"line {e.line}: free requires a pointer")
+            if ty.name == "Pointer" and ty.element.const:
+                raise AgError(f"line {e.line}: free cannot discard const")
             return Type("void")
         if e.op=="literal":
             return Type("bool") if isinstance(e.value,bool) else Type("int")
         if e.op=="name":
             for scope in reversed(env):
-                if e.value in scope: return scope[e.value][0]
+                if e.value in scope: return scope[e.value]
             raise AgError(f"line {e.line}: unknown variable {e.value}")
         if e.op=="struct_init":
             if e.value not in self.visible_structs: raise AgError(f"line {e.line}: designated initializer needs a known structure type")
@@ -1295,7 +1338,7 @@ class Checker:
         if e.op=="field":
             t=self.expr(e.children[0],env)
             if t.name not in self.structs or e.value not in self.structs[t.name]: raise AgError(f"line {e.line}: unknown field {e.value} on {t}")
-            return self.structs[t.name][e.value]
+            return t.member(self.structs[t.name][e.value])
         if e.op in ("index", "pointer_index"):
             t=self.expr(e.children[0],env); self.same(Type("int"),self.expr(e.children[1],env),e.line)
             if t.name == "Pointer": e.op = "pointer_index"
@@ -1316,6 +1359,7 @@ class Checker:
         if e.op in ("assign", "prefix", "postfix"):
             target = self.lvalue(e.children[0], env, e.line)
             if target.name == "Array": raise AgError("arrays cannot be assigned")
+            if not writable(target, self.structs): raise AgError(f"line {e.line}: cannot assign immutable {target}")
             if e.value == "=":
                 self.same(target, self.expr_expected(e.children[1], target, env), e.line)
             else:
@@ -1336,6 +1380,7 @@ class Checker:
             a, b = self.converted(yes, env), self.converted(no, env)
             if a.name in ("int", "char") and b.name in ("int", "char"): return Type("int")
             if a.name == "Null": a, b = b, a
+            if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             self.same(a, b, e.line)
             return a
         if e.op=="unary":
@@ -1347,6 +1392,7 @@ class Checker:
             if b.name == "char": b = Type("int")
             if op in ("+", "-") and a.name == "Pointer" and b.name == "int": return a
             if op == "+" and a.name == "int" and b.name == "Pointer": return b
+            if a.name == b.name == "Pointer" and b.element.accepts_target(a.element): a, b = b, a
             if op in ("-", "<", "<=", ">", ">=") and a.name == b.name == "Pointer":
                 self.same(a, b, e.line)
                 return Type("int" if op == "-" else "bool")
@@ -1425,19 +1471,24 @@ class AgRef:
         ctx = self._vm._context()
         return ctx.host_value(self.type, ctx.load(loc))
 
+    def _require_writable(self):
+        if not writable(self.type, self._vm.program._structs): raise AgError("read-only AgRef")
+
     def write(self, value):
         loc = self._vm._location(self)
+        self._require_writable()
         ctx = self._vm._context()
         ctx.store(loc, ctx.language_value(self.type, value, "AgRef.write"))
 
     def read_cstr(self) -> str:
-        if self.type != Type("char"): raise AgError("expected char pointer")
+        if self.type.name != "char": raise AgError("expected char pointer")
         data = self._vm._context().c_bytes(self._vm._location(self))
         try: return data.decode("utf-8")
         except UnicodeError: raise AgError("invalid UTF-8 in character buffer") from None
 
     def write_cstr(self, text: str) -> int:
-        if self.type != Type("char"): raise AgError("expected char pointer")
+        self._require_writable()
+        if self.type.name != "char": raise AgError("expected char pointer")
         if type(text) is not str or "\0" in text: raise AgError("expected text without embedded NUL")
         if len(text) >= len(self): raise AgError("character buffer too small")
         try: data = text.encode("utf-8")
@@ -1452,7 +1503,7 @@ class AgRef:
         loc = self._vm._location(self)
         fields = self._vm.program._structs.get(self.type.name, {})
         if name not in fields: raise AgError(f"unknown field {name} on {self.type}")
-        return AgRef._create(self._vm, Location(loc.cell, (*loc.path, name)), fields[name])
+        return AgRef._create(self._vm, Location(loc.cell, (*loc.path, name)), self.type.member(fields[name]))
 
     def offset(self, index):
         return AgRef._create(self._vm, self._vm._location(self).offset(index), self.type)

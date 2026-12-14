@@ -151,9 +151,9 @@ Assignments, arguments, and return values have value semantics. Updating the arr
 
 Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write the target, and `p->field` as shorthand for `(*p).field`. A structure may refer to itself through a pointer field but cannot contain itself by value. `NULL` is the only null pointer literal, and pointers cannot be implicitly converted to integers or booleans.
 
-`&` accepts mutable locals, their fields, and locations reached through a valid pointer. Mutable array elements are addressable. Immutable bindings (including parameters) cannot be addressed directly. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
+`&` takes the address of a local, parameter, field, array element or dereferenced pointer. It preserves the target’s qualifiers. For a pointer `p`, `p[i]` and `&p[i]` access a checked offset within its buffer. A single object or field permits only index zero. An address of a structure field continues to refer to that field when the whole structure is assigned a new value.
 
-`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, a zero byte, a recursively initialized array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` accepts only a live heap base pointer; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
+`alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, a zero byte, a recursively initialized array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` requires a live heap base pointer whose target is unqualified; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
 
 Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Each VM owns its heap. `run()` and `program.function()` create a temporary VM per invocation. The latter rejects pointers anywhere in its public signature. `vm.function()` and typed host callbacks exchange pointers as `AgRef` and `NULL` as `None`, including inside aggregate values. Each reference must belong to the same live VM and match the declared target type.
 
@@ -192,7 +192,32 @@ total += step;
 const int limit = 10;
 ```
 
-`const` prevents reassignment. Plain C-style locals are mutable. Assignment checks the destination type and yields the stored value after conversion.
+### Type qualifiers
+
+`const` applies to the base type or to the pointer immediately before it.
+`int const` and `const int` are equivalent. Plain locals and parameters are mutable.
+
+| Declaration | Reassign `p` | Write `*p` |
+| --- | --- | --- |
+| `int *p` | Yes | Yes |
+| `const int *p` | Yes | No |
+| `int *const p` | No | Yes |
+| `const int *const p` | No | No |
+
+A pointer may gain `const` on its immediate target. Dropping it is an error,
+as is converting `int **` to `const int **`. Comparing read-only and writable
+pointers is allowed. A conditional expression combining them keeps `const`.
+
+A `const` structure makes its fields read-only through that view, including
+embedded array elements. A pointer field keeps its own target permissions.
+A structure containing a `const` field can be initialized and copied into a new
+object. Whole-object assignment would overwrite that field and is rejected.
+
+In a parameter list, `const int a[]` adjusts to `const int *a`, while
+`int a[const 4]` adjusts to `int *const a`. Declaring a local `const int n`
+does not make `n` a compile-time array bound.
+
+Assignment checks the destination type and yields the stored value after conversion.
 
 ```c
 const int limit = 10;
@@ -203,7 +228,7 @@ const int limit = 10;
 
 Each block creates a lexical scope. A local name is visible after its declaration until the end of its block. Names declared in a child block are not visible outside that block.
 
-Duplicate declarations and shadowing of visible names are errors. Parameters are visible throughout the function body and cannot be reassigned. Local variables cannot hide parameters, functions, structure names, or built-in functions. Separate functions may use the same parameter and local variable names.
+Duplicate declarations and shadowing of visible names are errors. Parameters are local copies and can be reassigned unless declared `const`. Moving a pointer parameter leaves the caller’s pointer unchanged. Local variables cannot hide parameters, functions, structure names, or built-in functions. Separate functions may use the same parameter and local variable names.
 
 ```c
 int calculate() {
@@ -362,7 +387,7 @@ can be copied and returned by value.
 length separately. A parameter `int m[][3]` points to a row of three integers.
 Only the outer dimension decays. Each row has its own bounds.
 
-A mutable array decays to a pointer to its first element in pointer contexts.
+An array decays to a pointer to its first element in pointer contexts, preserving `const`.
 `int *p = a` and `int *p = &a[0]` give the same address. Writes through `p`
 change `a`. Immutable arrays can be indexed for reading but cannot yield a
 writable pointer. A local array expires when its enclosing scope ends.

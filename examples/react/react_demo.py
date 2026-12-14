@@ -20,7 +20,9 @@ def scripted_model(messages):
 
 
 def create_react_module(model=scripted_model, *, report=print):
-    text = Type("Pointer", Type("char"))
+    text = Type("Pointer", Type("char", const=True))
+    buffer = Type("Pointer", Type("char"))
+    history_type = Type("Pointer", Type("ReactTurn", const=True))
 
     def next_step(question, history, count, action, argument):
         messages = [
@@ -66,9 +68,9 @@ def create_react_module(model=scripted_model, *, report=print):
             "ReactTurn": {"argument": text, "observation": text},
         },
         functions={
-            "next_step": HostFunction((text, Type("Pointer", Type("ReactTurn")), Type("int"), text, text),
+            "next_step": HostFunction((text, history_type, Type("int"), buffer, buffer),
                                       Type("void"), next_step),
-            "lookup": HostFunction((text, text), Type("void"), lookup),
+            "lookup": HostFunction((text, buffer), Type("void"), lookup),
             "report": HostFunction((text, text), Type("void"),
                                    lambda label, value: report(f"{label.read_cstr()}: {value.read_cstr()}")),
         },

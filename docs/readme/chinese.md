@@ -54,7 +54,7 @@ with program.create_vm() as vm:
 assert not total.valid
 ```
 
-[引擎示例](../../examples/engine/engine_demo.py) 在循环外创建 `AgentState` 和 `Observation`。每帧 Python 用 `obs.write()` 更新观测，AgLang 的 `decide(AgentState *state, Observation *obs)` 更新帧数和位置，必要时回调 Python 的 `can_move`。返回的 `Decision` 是独立的字典。
+[引擎示例](../../examples/engine/engine_demo.py) 在循环外创建 `AgentState` 和 `Observation`。每帧 Python 用 `obs.write()` 更新观测，AgLang 的 `decide(AgentState *state, const Observation *obs)` 更新帧数和位置，必要时回调 Python 的 `can_move`。返回的 `Decision` 是独立的字典。
 
 ## 从 AgLang 调用 Python
 
@@ -83,9 +83,15 @@ assert run(source, modules={"tools": tools}) == 42
 
 ## 字符与文本
 
-`char` 保存一个 0 到 255 的无符号字节。`char name[] = "你好"` 创建可写数组，`char *name = "你好"` 指向只读字面量。`strlen(name)` 返回 6 个 UTF-8 字节，数组的 `sizeof(name)` 为 7，包含末尾的 `\0`。比较内容用 `strcmp(a, b) == 0`，指针的 `==` 比较地址。
+`char` 保存一个 0 到 255 的无符号字节。`char name[] = "你好"` 创建可写数组，`const char *name = "你好"` 指向只读字面量。`strlen(name)` 返回 6 个 UTF-8 字节，数组的 `sizeof(name)` 为 7，包含末尾的 `\0`。比较内容用 `strcmp(a, b) == 0`，指针的 `==` 比较地址。
 
 Python 侧使用 `buf = vm.alloc("char", 7)` 分配空间，`buf.write_cstr("你好")` 写入文本，`buf.read_cstr()` 读回文本。缓冲区需要为终止符多留一个字节。空间不足会报错。
+
+## 类型限定符
+
+普通形参是可修改的局部副本。`const int *p` 允许移动指针，只能读取元素。`int *const p` 固定指针，允许修改元素。`const int *const p` 同时限制两者。`int const` 和 `const int` 等价。
+
+`const` 结构体的字段和内嵌数组只读，指针字段指向的数据仍按该字段的声明决定是否可写。Python 注册 `const int *` 使用 `Type("Pointer", Type("int", const=True))`。回调收到的只读 `AgRef` 不能写入，但宿主保留的可写引用仍能更新数据。
 
 ## 表达式
 

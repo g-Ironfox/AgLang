@@ -6,7 +6,6 @@ from aglang import HostFunction, HostModule, Type, compile
 
 def compile_engine(can_move):
     integer = Type("int")
-    observation = Type("Observation")
     engine = HostModule(
         structs={"Observation": {"position": integer}},
         functions={"can_move": HostFunction((integer,), Type("bool"), can_move)},
@@ -20,7 +19,7 @@ def main():
     with program.create_vm() as vm:
         decide = vm.function(
             "decide",
-            params=(Type("Pointer", Type("AgentState")), Type("Pointer", Type("Observation"))),
+            params=(Type("Pointer", Type("AgentState")), Type("Pointer", Type("Observation", const=True))),
             returns=Type("Decision"),
         )
         state = vm.alloc("AgentState")

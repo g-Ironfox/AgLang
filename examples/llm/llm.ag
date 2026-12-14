@@ -1,8 +1,8 @@
 import llm;
 
 int main() {
-    LLMConfig config = { .model = "deepseek-flash", .max_tokens = 256 };
-    LLMMessage messages[] = {
+    const LLMConfig config = { .model = "deepseek-flash", .max_tokens = 256 };
+    const LLMMessage messages[] = {
         (LLMMessage){ .role = "system", .content = "Answer briefly." },
         (LLMMessage){ .role = "user", .content = "What is an interpreter?" }
     };

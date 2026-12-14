@@ -10,7 +10,7 @@ struct Decision {
     bool recharge;
 }
 
-Decision decide(AgentState *state, Observation *obs) {
+Decision decide(AgentState *state, const Observation *obs) {
     state->frame_count++;
     state->last_position = obs->position;
 

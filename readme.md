@@ -46,10 +46,17 @@ typed pointers, checked 64-bit arithmetic, `sizeof`, `strlen`, and `strcmp`. Ext
 capabilities require explicit module registration and import. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
+### Type qualifiers
+
+Parameters are mutable local copies by default. `const int *p` lets a function
+advance `p` while reading elements. `int *const p` fixes the pointer while
+allowing writes to its target. `const int *const p` restricts both. Python
+callbacks receive a read-only `AgRef` for a pointer to a `const` object.
+
 ### Text
 
 `char` holds one unsigned byte. `char name[] = "agent"` creates a writable
-array. `char *name = "agent"` points to a read-only literal. Use `strlen`
+array. `const char *name = "agent"` points to a read-only literal. Use `strlen`
 for the length in bytes and `strcmp(a, b) == 0` for equal contents. Python
 callbacks use [UTF-8 buffers](docs/python-api.md#utf-8-buffers) via `AgRef`.
 
@@ -248,7 +255,7 @@ python -m examples.engine.engine_demo
 - **Engine:** [`engine_demo.py`](examples/engine/engine_demo.py) owns the frame loop
   and applies each returned `Decision`. It reuses one VM and two `AgRef` objects
   across frames. Python updates the observation and AgLang records the frame
-  count and last position. The host binds `decide(AgentState *, Observation *)` from
+  count and last position. The host binds `decide(AgentState *, const Observation *)` from
   [`engine.ag`](examples/engine/engine.ag), which has no `main` and calls the Python
   `can_move` callback before deciding to move. Both pointer arguments share
   storage with Python. The returned `Decision` is a dictionary copied by value.

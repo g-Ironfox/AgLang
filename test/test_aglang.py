@@ -111,7 +111,7 @@ class InterpreterTests(unittest.TestCase):
             'int main() { return later(); } int later() { return 3; }',
             'int main() { while (true) { return 1; } }',
             'void f() {} int main() { int x = f(); return x; }',
-            'int f(int n) { n = 1; return n; } int main() { return f(2); }',
+            'int f(const int n) { n = 1; return n; } int main() { return f(2); }',
             'int f(int n, int n) { return n; } int main() { return 0; }',
             'int main() { bool a[] = {1, true}; return 0; }',
             'int main() { int a[] = {1}; if (a == 1) { return 1; } return 0; }',
