@@ -1,0 +1,914 @@
+{
+  "timing": {
+    "python-vm": {
+      "identity": {
+        "median_ns": 5765.0105287728775,
+        "min_ns": 5513.055953968829,
+        "max_ns": 7136.401064000922,
+        "samples": 5
+      },
+      "sum_0": {
+        "median_ns": 12328.73295661875,
+        "min_ns": 10865.290068996508,
+        "max_ns": 20366.552734074616,
+        "samples": 5
+      },
+      "sum_100": {
+        "median_ns": 910447.9591324165,
+        "min_ns": 888881.9047743232,
+        "max_ns": 1244112.3711226084,
+        "samples": 5
+      },
+      "sum_5000": {
+        "median_ns": 52219699.9991138,
+        "min_ns": 45225149.99916893,
+        "max_ns": 55514100.00043689,
+        "samples": 5
+      },
+      "sum_50000": {
+        "median_ns": 475450500.00189805,
+        "min_ns": 439835600.0019703,
+        "max_ns": 554749100.0033915,
+        "samples": 5
+      },
+      "branch_5000": {
+        "median_ns": 67374950.00197668,
+        "min_ns": 62949500.00301469,
+        "max_ns": 95434499.9991008,
+        "samples": 5
+      },
+      "array_2048": {
+        "median_ns": 44871699.99993057,
+        "min_ns": 43477200.0007797,
+        "max_ns": 47957700.000552,
+        "samples": 5
+      },
+      "fib_12": {
+        "median_ns": 5765837.499893678,
+        "min_ns": 5190706.249777577,
+        "max_ns": 5972368.750008172,
+        "samples": 5
+      }
+    },
+    "python-c-vm": {
+      "identity": {
+        "median_ns": 107370.45696519877,
+        "min_ns": 103036.36363105752,
+        "max_ns": 158421.57220619032,
+        "samples": 5
+      },
+      "sum_0": {
+        "median_ns": 161833.03571216087,
+        "min_ns": 152163.89325285822,
+        "max_ns": 255987.89062541982,
+        "samples": 5
+      },
+      "sum_100": {
+        "median_ns": 169810.3161332486,
+        "min_ns": 153597.4882257623,
+        "max_ns": 272361.13281503547,
+        "samples": 5
+      },
+      "sum_5000": {
+        "median_ns": 351799.60937625763,
+        "min_ns": 333429.29685886705,
+        "max_ns": 427898.6413104892,
+        "samples": 5
+      },
+      "sum_50000": {
+        "median_ns": 2150055.319207047,
+        "min_ns": 1900295.9999488667,
+        "max_ns": 3644403.999787755,
+        "samples": 5
+      },
+      "branch_5000": {
+        "median_ns": 478129.75610169105,
+        "min_ns": 458932.7272697119,
+        "max_ns": 878209.3525087802,
+        "samples": 5
+      },
+      "array_2048": {
+        "median_ns": 403517.1874932075,
+        "min_ns": 377704.661008527,
+        "max_ns": 791237.8787847102,
+        "samples": 5
+      },
+      "fib_12": {
+        "median_ns": 23315275.000641122,
+        "min_ns": 22116950.000054203,
+        "max_ns": 42397699.99912824,
+        "samples": 5
+      }
+    },
+    "c-sdk": {
+      "identity": {
+        "median_ns": 101916.16939219,
+        "min_ns": 94175.889323732,
+        "max_ns": 154816.476347306,
+        "samples": 5
+      },
+      "sum_0": {
+        "median_ns": 158801.63935221,
+        "min_ns": 143257.56240392,
+        "max_ns": 237775.781258165,
+        "samples": 5
+      },
+      "sum_100": {
+        "median_ns": 156613.737072619,
+        "min_ns": 144266.228074373,
+        "max_ns": 268618.945312937,
+        "samples": 5
+      },
+      "sum_5000": {
+        "median_ns": 375985.937495216,
+        "min_ns": 327930.859384651,
+        "max_ns": 555247.65097008,
+        "samples": 5
+      },
+      "sum_50000": {
+        "median_ns": 2056911.320701233,
+        "min_ns": 1966997.95909511,
+        "max_ns": 2153385.000019625,
+        "samples": 5
+      },
+      "branch_5000": {
+        "median_ns": 453101.244817403,
+        "min_ns": 439172.151917493,
+        "max_ns": 537691.561184442,
+        "samples": 5
+      },
+      "array_2048": {
+        "median_ns": 385722.656261578,
+        "min_ns": 359667.57812389,
+        "max_ns": 467450.781229672,
+        "samples": 5
+      },
+      "fib_12": {
+        "median_ns": 24427950.000244893,
+        "min_ns": 24050674.999671172,
+        "max_ns": 32473533.334268723,
+        "samples": 5
+      }
+    },
+    "native-c": {
+      "identity": {
+        "median_ns": 1.827681065,
+        "min_ns": 1.684170962,
+        "max_ns": 2.505099773,
+        "samples": 5
+      },
+      "sum_0": {
+        "median_ns": 2.188032866,
+        "min_ns": 1.990485192,
+        "max_ns": 2.717322111,
+        "samples": 5
+      },
+      "sum_100": {
+        "median_ns": 21.119267757,
+        "min_ns": 17.994920802,
+        "max_ns": 25.721117596,
+        "samples": 5
+      },
+      "sum_5000": {
+        "median_ns": 1453.451538014,
+        "min_ns": 1430.287074784,
+        "max_ns": 1760.439489416,
+        "samples": 5
+      },
+      "sum_50000": {
+        "median_ns": 15469.274901925,
+        "min_ns": 14485.119629093,
+        "max_ns": 19984.61913999,
+        "samples": 5
+      },
+      "branch_5000": {
+        "median_ns": 3373.505962932,
+        "min_ns": 3303.541844313,
+        "max_ns": 3745.398607033,
+        "samples": 5
+      },
+      "array_2048": {
+        "median_ns": 1480.841672568,
+        "min_ns": 1242.565917936,
+        "max_ns": 2096.813964902,
+        "samples": 5
+      },
+      "fib_12": {
+        "median_ns": 420.871243461,
+        "min_ns": 382.083372462,
+        "max_ns": 508.69807715,
+        "samples": 5
+      }
+    }
+  },
+  "memory": {
+    "python-vm": {
+      "0": {
+        "process_base": {
+          "rss": 20926464,
+          "peak_rss": 20926464,
+          "private": 11988992
+        },
+        "ready": {
+          "rss": 23642112,
+          "peak_rss": 23642112,
+          "private": 15060992
+        },
+        "allocated": {
+          "rss": 23646208,
+          "peak_rss": 23646208,
+          "private": 15060992
+        },
+        "touched": {
+          "rss": 23646208,
+          "peak_rss": 23646208,
+          "private": 15060992
+        },
+        "freed": {
+          "rss": 23650304,
+          "peak_rss": 23650304,
+          "private": 15060992
+        },
+        "alloc_ms": 0.000500003807246685,
+        "touch_ms": 0.0021000014385208488,
+        "free_ms": 0.000200001522898674,
+        "vm_init_ms": 0.00670000008540228,
+        "first_call_ms": 2.3082999978214502,
+        "process_wall_ms": 334.6821999948588,
+        "allocation_rss_delta": 4096,
+        "allocation_private_delta": 0
+      },
+      "1000": {
+        "process_base": {
+          "rss": 20926464,
+          "peak_rss": 20926464,
+          "private": 12009472
+        },
+        "ready": {
+          "rss": 23658496,
+          "peak_rss": 23658496,
+          "private": 15167488
+        },
+        "allocated": {
+          "rss": 23683072,
+          "peak_rss": 23683072,
+          "private": 15179776
+        },
+        "touched": {
+          "rss": 23695360,
+          "peak_rss": 23695360,
+          "private": 15179776
+        },
+        "freed": {
+          "rss": 23699456,
+          "peak_rss": 23699456,
+          "private": 15179776
+        },
+        "alloc_ms": 0.31229999876813963,
+        "touch_ms": 0.06460000440711156,
+        "free_ms": 0.00670000008540228,
+        "vm_init_ms": 0.007199996616691351,
+        "first_call_ms": 2.095199997711461,
+        "process_wall_ms": 338.2883000012953,
+        "allocation_rss_delta": 40960,
+        "allocation_private_delta": 0
+      },
+      "100000": {
+        "process_base": {
+          "rss": 20979712,
+          "peak_rss": 20979712,
+          "private": 12087296
+        },
+        "ready": {
+          "rss": 23748608,
+          "peak_rss": 23748608,
+          "private": 15241216
+        },
+        "allocated": {
+          "rss": 25284608,
+          "peak_rss": 25284608,
+          "private": 16814080
+        },
+        "touched": {
+          "rss": 25350144,
+          "peak_rss": 25350144,
+          "private": 16814080
+        },
+        "freed": {
+          "rss": 23838720,
+          "peak_rss": 25350144,
+          "private": 15269888
+        },
+        "alloc_ms": 17.963400001463015,
+        "touch_ms": 1.421900000423193,
+        "free_ms": 0.2184999975725077,
+        "vm_init_ms": 0.006100002792663872,
+        "first_call_ms": 1.564500002132263,
+        "process_wall_ms": 336.0036999947624,
+        "allocation_rss_delta": 1597440,
+        "allocation_private_delta": 1548288
+      },
+      "200000": {
+        "process_base": {
+          "rss": 20914176,
+          "peak_rss": 20914176,
+          "private": 11997184
+        },
+        "ready": {
+          "rss": 23527424,
+          "peak_rss": 23527424,
+          "private": 14917632
+        },
+        "allocated": {
+          "rss": 25194496,
+          "peak_rss": 26497024,
+          "private": 16646144
+        },
+        "touched": {
+          "rss": 25268224,
+          "peak_rss": 26497024,
+          "private": 16646144
+        },
+        "freed": {
+          "rss": 23666688,
+          "peak_rss": 26497024,
+          "private": 15011840
+        },
+        "alloc_ms": 42.33550000208197,
+        "touch_ms": 3.5231000001658686,
+        "free_ms": 0.33480000274721533,
+        "vm_init_ms": 0.005199995939619839,
+        "first_call_ms": 1.9231000042054802,
+        "process_wall_ms": 381.83980000030715,
+        "allocation_rss_delta": 1740800,
+        "allocation_private_delta": 1728512
+      },
+      "1000000": {
+        "process_base": {
+          "rss": 20922368,
+          "peak_rss": 20922368,
+          "private": 12001280
+        },
+        "ready": {
+          "rss": 23613440,
+          "peak_rss": 23613440,
+          "private": 15106048
+        },
+        "allocated": {
+          "rss": 31563776,
+          "peak_rss": 38612992,
+          "private": 23519232
+        },
+        "touched": {
+          "rss": 31707136,
+          "peak_rss": 38612992,
+          "private": 23519232
+        },
+        "freed": {
+          "rss": 23691264,
+          "peak_rss": 38612992,
+          "private": 15048704
+        },
+        "alloc_ms": 206.92140000028303,
+        "touch_ms": 15.159900001890492,
+        "free_ms": 1.283799996599555,
+        "vm_init_ms": 0.007000002369750291,
+        "first_call_ms": 1.8324999982723966,
+        "process_wall_ms": 547.0077000063611,
+        "allocation_rss_delta": 8237056,
+        "allocation_private_delta": 8585216
+      }
+    },
+    "python-c-vm": {
+      "0": {
+        "process_base": {
+          "rss": 20860928,
+          "peak_rss": 20860928,
+          "private": 11902976
+        },
+        "ready": {
+          "rss": 29659136,
+          "peak_rss": 29659136,
+          "private": 21262336
+        },
+        "allocated": {
+          "rss": 29659136,
+          "peak_rss": 29659136,
+          "private": 21262336
+        },
+        "touched": {
+          "rss": 29663232,
+          "peak_rss": 29663232,
+          "private": 21262336
+        },
+        "freed": {
+          "rss": 29761536,
+          "peak_rss": 29761536,
+          "private": 21397504
+        },
+        "alloc_ms": 0.000600004568696022,
+        "touch_ms": 0.0021000014385208488,
+        "free_ms": 0.000200001522898674,
+        "vm_init_ms": 7.02169999567559,
+        "first_call_ms": 1.116700004786253,
+        "process_wall_ms": 329.28249999531545,
+        "allocation_rss_delta": 4096,
+        "allocation_private_delta": 0
+      },
+      "1000": {
+        "process_base": {
+          "rss": 20848640,
+          "peak_rss": 20848640,
+          "private": 11923456
+        },
+        "ready": {
+          "rss": 29782016,
+          "peak_rss": 29782016,
+          "private": 21417984
+        },
+        "allocated": {
+          "rss": 29790208,
+          "peak_rss": 29790208,
+          "private": 21417984
+        },
+        "touched": {
+          "rss": 29790208,
+          "peak_rss": 29790208,
+          "private": 21417984
+        },
+        "freed": {
+          "rss": 29798400,
+          "peak_rss": 29798400,
+          "private": 21417984
+        },
+        "alloc_ms": 0.12900000001536682,
+        "touch_ms": 0.08499999967170879,
+        "free_ms": 0.09280000085709617,
+        "vm_init_ms": 5.385299999034032,
+        "first_call_ms": 1.033699998515658,
+        "process_wall_ms": 334.12650000536814,
+        "allocation_rss_delta": 4096,
+        "allocation_private_delta": 0
+      },
+      "100000": {
+        "process_base": {
+          "rss": 20934656,
+          "peak_rss": 20934656,
+          "private": 12013568
+        },
+        "ready": {
+          "rss": 29667328,
+          "peak_rss": 29667328,
+          "private": 21291008
+        },
+        "allocated": {
+          "rss": 30470144,
+          "peak_rss": 30470144,
+          "private": 22093824
+        },
+        "touched": {
+          "rss": 30474240,
+          "peak_rss": 30474240,
+          "private": 22093824
+        },
+        "freed": {
+          "rss": 29753344,
+          "peak_rss": 30478336,
+          "private": 21475328
+        },
+        "alloc_ms": 0.24620000476716086,
+        "touch_ms": 1.5091999957803637,
+        "free_ms": 0.20000000222353265,
+        "vm_init_ms": 6.00970000232337,
+        "first_call_ms": 0.8760000055190176,
+        "process_wall_ms": 342.2350000037113,
+        "allocation_rss_delta": 806912,
+        "allocation_private_delta": 802816
+      },
+      "200000": {
+        "process_base": {
+          "rss": 20905984,
+          "peak_rss": 20905984,
+          "private": 11993088
+        },
+        "ready": {
+          "rss": 29794304,
+          "peak_rss": 29794304,
+          "private": 21495808
+        },
+        "allocated": {
+          "rss": 29802496,
+          "peak_rss": 29802496,
+          "private": 23101440
+        },
+        "touched": {
+          "rss": 31404032,
+          "peak_rss": 31404032,
+          "private": 23101440
+        },
+        "freed": {
+          "rss": 29806592,
+          "peak_rss": 31404032,
+          "private": 21495808
+        },
+        "alloc_ms": 0.09390000195708126,
+        "touch_ms": 2.892299999075476,
+        "free_ms": 0.20559999393299222,
+        "vm_init_ms": 4.871099998126738,
+        "first_call_ms": 0.7955000037327409,
+        "process_wall_ms": 367.87729999923613,
+        "allocation_rss_delta": 1609728,
+        "allocation_private_delta": 1601536
+      },
+      "1000000": {
+        "process_base": {
+          "rss": 20963328,
+          "peak_rss": 20963328,
+          "private": 12070912
+        },
+        "ready": {
+          "rss": 29728768,
+          "peak_rss": 29728768,
+          "private": 21401600
+        },
+        "allocated": {
+          "rss": 29736960,
+          "peak_rss": 29736960,
+          "private": 29421568
+        },
+        "touched": {
+          "rss": 37740544,
+          "peak_rss": 37740544,
+          "private": 29421568
+        },
+        "freed": {
+          "rss": 29741056,
+          "peak_rss": 37740544,
+          "private": 21401600
+        },
+        "alloc_ms": 0.15129999519558623,
+        "touch_ms": 15.993599998182617,
+        "free_ms": 0.39110000216169283,
+        "vm_init_ms": 5.309200001647696,
+        "first_call_ms": 0.9768000018084422,
+        "process_wall_ms": 397.7119999981369,
+        "allocation_rss_delta": 8011776,
+        "allocation_private_delta": 8019968
+      }
+    },
+    "c-sdk": {
+      "0": {
+        "process_base": {
+          "rss": 3977216,
+          "peak_rss": 3977216,
+          "private": 585728
+        },
+        "ready": {
+          "rss": 8876032,
+          "peak_rss": 8876032,
+          "private": 5398528
+        },
+        "allocated": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5398528
+        },
+        "touched": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5398528
+        },
+        "freed": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5398528
+        },
+        "alloc_ms": 0.000200002,
+        "touch_ms": 0.0,
+        "free_ms": 0.0,
+        "vm_init_ms": 0.014100006,
+        "first_call_ms": 0.845899995,
+        "process_wall_ms": 12.787099993147422,
+        "allocation_rss_delta": 4096,
+        "allocation_private_delta": 0
+      },
+      "1000": {
+        "process_base": {
+          "rss": 3977216,
+          "peak_rss": 3977216,
+          "private": 585728
+        },
+        "ready": {
+          "rss": 8876032,
+          "peak_rss": 8876032,
+          "private": 5394432
+        },
+        "allocated": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5394432
+        },
+        "touched": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5394432
+        },
+        "freed": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5394432
+        },
+        "alloc_ms": 0.001200002,
+        "touch_ms": 0.000399996,
+        "free_ms": 0.079099998,
+        "vm_init_ms": 0.016400001,
+        "first_call_ms": 0.764899996,
+        "process_wall_ms": 14.34259999950882,
+        "allocation_rss_delta": 4096,
+        "allocation_private_delta": 0
+      },
+      "100000": {
+        "process_base": {
+          "rss": 3981312,
+          "peak_rss": 3981312,
+          "private": 585728
+        },
+        "ready": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5394432
+        },
+        "allocated": {
+          "rss": 9682944,
+          "peak_rss": 9682944,
+          "private": 6197248
+        },
+        "touched": {
+          "rss": 9682944,
+          "peak_rss": 9682944,
+          "private": 6197248
+        },
+        "freed": {
+          "rss": 8867840,
+          "peak_rss": 9682944,
+          "private": 5349376
+        },
+        "alloc_ms": 0.140800003,
+        "touch_ms": 0.001199995,
+        "free_ms": 0.146099999,
+        "vm_init_ms": 0.015799997,
+        "first_call_ms": 0.830099998,
+        "process_wall_ms": 12.074799997208174,
+        "allocation_rss_delta": 802816,
+        "allocation_private_delta": 802816
+      },
+      "200000": {
+        "process_base": {
+          "rss": 3981312,
+          "peak_rss": 3981312,
+          "private": 585728
+        },
+        "ready": {
+          "rss": 8880128,
+          "peak_rss": 8880128,
+          "private": 5398528
+        },
+        "allocated": {
+          "rss": 8888320,
+          "peak_rss": 8888320,
+          "private": 7004160
+        },
+        "touched": {
+          "rss": 10485760,
+          "peak_rss": 10485760,
+          "private": 7004160
+        },
+        "freed": {
+          "rss": 8884224,
+          "peak_rss": 10485760,
+          "private": 5398528
+        },
+        "alloc_ms": 0.009399999,
+        "touch_ms": 0.180000003,
+        "free_ms": 0.147499995,
+        "vm_init_ms": 0.012700002,
+        "first_call_ms": 0.8944,
+        "process_wall_ms": 12.374199999612756,
+        "allocation_rss_delta": 1605632,
+        "allocation_private_delta": 1605632
+      },
+      "1000000": {
+        "process_base": {
+          "rss": 3977216,
+          "peak_rss": 3977216,
+          "private": 585728
+        },
+        "ready": {
+          "rss": 8876032,
+          "peak_rss": 8876032,
+          "private": 5394432
+        },
+        "allocated": {
+          "rss": 8884224,
+          "peak_rss": 8884224,
+          "private": 13414400
+        },
+        "touched": {
+          "rss": 16883712,
+          "peak_rss": 16883712,
+          "private": 13414400
+        },
+        "freed": {
+          "rss": 8880128,
+          "peak_rss": 16883712,
+          "private": 5394432
+        },
+        "alloc_ms": 0.008099996,
+        "touch_ms": 0.7845,
+        "free_ms": 0.376199998,
+        "vm_init_ms": 0.017099999,
+        "first_call_ms": 0.838699998,
+        "process_wall_ms": 13.729899997997563,
+        "allocation_rss_delta": 8007680,
+        "allocation_private_delta": 8019968
+      }
+    },
+    "native-c": {
+      "0": {
+        "process_base": {
+          "rss": 3977216,
+          "peak_rss": 3977216,
+          "private": 581632
+        },
+        "ready": {
+          "rss": 4059136,
+          "peak_rss": 4059136,
+          "private": 581632
+        },
+        "allocated": {
+          "rss": 4063232,
+          "peak_rss": 4063232,
+          "private": 581632
+        },
+        "touched": {
+          "rss": 4063232,
+          "peak_rss": 4063232,
+          "private": 581632
+        },
+        "freed": {
+          "rss": 4063232,
+          "peak_rss": 4063232,
+          "private": 581632
+        },
+        "alloc_ms": 0.000100001,
+        "touch_ms": 0.0,
+        "free_ms": 0.0,
+        "vm_init_ms": 0.0,
+        "first_call_ms": 0.001400003,
+        "process_wall_ms": 12.074899997969624,
+        "allocation_rss_delta": 4096,
+        "allocation_private_delta": 0
+      },
+      "1000": {
+        "process_base": {
+          "rss": 3977216,
+          "peak_rss": 3977216,
+          "private": 577536
+        },
+        "ready": {
+          "rss": 4059136,
+          "peak_rss": 4059136,
+          "private": 577536
+        },
+        "allocated": {
+          "rss": 4067328,
+          "peak_rss": 4067328,
+          "private": 577536
+        },
+        "touched": {
+          "rss": 4067328,
+          "peak_rss": 4067328,
+          "private": 577536
+        },
+        "freed": {
+          "rss": 4067328,
+          "peak_rss": 4067328,
+          "private": 577536
+        },
+        "alloc_ms": 0.001799999,
+        "touch_ms": 0.000199994,
+        "free_ms": 0.000300002,
+        "vm_init_ms": 0.0,
+        "first_call_ms": 0.001200002,
+        "process_wall_ms": 10.223800003586803,
+        "allocation_rss_delta": 8192,
+        "allocation_private_delta": 0
+      },
+      "100000": {
+        "process_base": {
+          "rss": 3981312,
+          "peak_rss": 3981312,
+          "private": 585728
+        },
+        "ready": {
+          "rss": 4063232,
+          "peak_rss": 4063232,
+          "private": 585728
+        },
+        "allocated": {
+          "rss": 4874240,
+          "peak_rss": 4874240,
+          "private": 1388544
+        },
+        "touched": {
+          "rss": 4874240,
+          "peak_rss": 4874240,
+          "private": 1388544
+        },
+        "freed": {
+          "rss": 4874240,
+          "peak_rss": 4874240,
+          "private": 1388544
+        },
+        "alloc_ms": 0.151599997,
+        "touch_ms": 0.0019,
+        "free_ms": 0.000799999,
+        "vm_init_ms": 0.0,
+        "first_call_ms": 0.001300003,
+        "process_wall_ms": 11.067999999795575,
+        "allocation_rss_delta": 811008,
+        "allocation_private_delta": 802816
+      },
+      "200000": {
+        "process_base": {
+          "rss": 3981312,
+          "peak_rss": 3981312,
+          "private": 581632
+        },
+        "ready": {
+          "rss": 4063232,
+          "peak_rss": 4063232,
+          "private": 581632
+        },
+        "allocated": {
+          "rss": 4075520,
+          "peak_rss": 4075520,
+          "private": 2187264
+        },
+        "touched": {
+          "rss": 5672960,
+          "peak_rss": 5672960,
+          "private": 2187264
+        },
+        "freed": {
+          "rss": 4071424,
+          "peak_rss": 5672960,
+          "private": 581632
+        },
+        "alloc_ms": 0.020300002,
+        "touch_ms": 0.304200003,
+        "free_ms": 0.104800005,
+        "vm_init_ms": 0.0,
+        "first_call_ms": 0.001799999,
+        "process_wall_ms": 11.629499997070525,
+        "allocation_rss_delta": 1609728,
+        "allocation_private_delta": 1605632
+      },
+      "1000000": {
+        "process_base": {
+          "rss": 3977216,
+          "peak_rss": 3977216,
+          "private": 577536
+        },
+        "ready": {
+          "rss": 4059136,
+          "peak_rss": 4059136,
+          "private": 577536
+        },
+        "allocated": {
+          "rss": 4071424,
+          "peak_rss": 4071424,
+          "private": 8593408
+        },
+        "touched": {
+          "rss": 12070912,
+          "peak_rss": 12070912,
+          "private": 8593408
+        },
+        "freed": {
+          "rss": 4067328,
+          "peak_rss": 12070912,
+          "private": 577536
+        },
+        "alloc_ms": 0.017099999,
+        "touch_ms": 0.972599999,
+        "free_ms": 0.364499996,
+        "vm_init_ms": 0.0,
+        "first_call_ms": 0.001699998,
+        "process_wall_ms": 15.240799999446608,
+        "allocation_rss_delta": 8011776,
+        "allocation_private_delta": 8015872
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+results/*/*.dll
+results/*/*.exe
+results/*/generated_bytecode.h
+results/smoke/

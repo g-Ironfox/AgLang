@@ -74,4 +74,6 @@ def run(source: str, *, modules: Mapping[str, HostModule] | None = None,
     program = compile(source, modules=modules, libraries=libraries)
     if "main" not in program._funcs:
         raise AgError("program must define int main(); use compile().function() for embedding")
+
+    # return function object , mapping AgLang functions ("main") to Python callables
     return program.function("main")()
