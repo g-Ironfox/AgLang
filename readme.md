@@ -1,19 +1,20 @@
 # AGLang
 
-AgLang is a sandboxed language for agents in virtual environments, designed to make decision operators easy to write, execute, and evolve.
+AgLang is an **agent sandbox language** for virtual environments. Its goal is to let agents write, test, and revise decision logic without giving that logic direct access to the host environment. The host controls what the script can observe and do, while the language provides familiar C-style syntax and bounded execution.
 
 AgLang aims to reduce the complexity of agent decision logic, making agent evolution more trustworthy:
 
 - **No complex, agent-managed development toolchain**: agents work within a platform-provided, stable execution environment instead of installing compilers, switching language versions, or managing dependencies and configuration. This avoids toolchain conflicts caused by agents changing their environment, and prevents code rollback from restoring a version that no longer matches that environment.
 - **Lightweight execution**: a small runtime keeps startup, deployment, and execution overhead low.
 - **Controlled execution**: explicit capabilities and resource limits constrain how decision logic interacts with its environment.
-- **Simple environment integration**: a consistent interface connects decision logic to virtual environments for testing and execution.
+- **Two-way Python integration**: the host defines data types and capabilities once, calls AgLang decision functions directly, and receives structured results or handles callbacks during execution.
 - **Low-cost recovery and rollback**: a small, simple execution environment limits the dependencies, configuration, and runtime state that must be tracked and restored. Versioned decision logic can be replaced or reverted together with its stable execution context, without reconstructing a complex development environment.
 - **Friendly for LLM**: Familiar C-style syntax with a small, explicit, statically checked language surface.
 
 ## Documentation
 
 - [中文说明](docs/readme/chinese.md)
+- [Host-driven workflow (Chinese)](docs/embedding-workflow.md) explains how to use AgLang as the decision layer in an agent sandbox.
 - [Python embedding guide](docs/python-api.md) covers function binding, typed callbacks, VM lifetimes, `AgRef`, and `Arena`.
 
 Read the [AgLang User Guide](docs/language-design.md) for syntax, types, functions, structures, arrays, and execution rules.
@@ -47,7 +48,7 @@ typed pointers, LP64 integers with checked signed arithmetic, `sizeof`, `strlen`
 capabilities require explicit module registration and a matching `#include`. The Python API is `aglang.run(source, modules=...)`, returning an
 entry value or raising `aglang.AgError`; `modules` is optional and keyword-only.
 
-Python hosts use `AgProgram`, `AgVM`, and `AgType`. Build a signature with
+Python hosts use `AgProgram`, `AgVM`, and `AgType`. The high-level call API prefers the native C runtime and falls back to Python if C cannot prepare the program. The optional C SDK (`AgCVM`) is documented in [c_runtime/README.md](c_runtime/README.md); using C directly requires a GCC-compatible compiler. Build a signature with
 `AgType.parse("const Observation *")` or compose it from constructors such as
 `AgType.pointer(AgType.struct("Observation", const=True))`. See the
 [signature examples](docs/python-api.md#building-signatures).
@@ -57,10 +58,10 @@ Python hosts use `AgProgram`, `AgVM`, and `AgType`. Build a signature with
 `python -m aglang` and `python aglang.py` use the same CLI. The public Python
 API remains available from `aglang`. Inside the package:
 
-- `compiler.py` coordinates `lexer.py`, `parser.py` and `checker.py` and exposes `AgProgram`.
-- `ast.py`, `types.py` and `numeric.py` define syntax nodes, types and shared arithmetic rules.
-- `interpreter.py` executes checked code. `vm.py` owns `AgVM` and `AgRef`; `memory.py` tracks storage and lifetimes.
-- `host.py` defines Python callback signatures. `arena.py` provides optional scoped cleanup.
+- `aglang/` contains the language frontend: `compiler.py` coordinates `lexer.py`, `parser.py` and `checker.py`; `ast.py`, `types.py` and `numeric.py` define syntax and shared value rules.
+- `python_runtime/` contains the Python execution backend: `interpreter.py`, `vm.py`, `memory.py` and shared `runtime_limits.py`.
+- `c_runtime/` contains the C bytecode engine and its Python bridge. Both backends consume checked AgLang programs. High-level calls through `aglang.run()` and `AgProgram.function()` prefer C and fall back to Python when C cannot prepare the program; explicit `AgVM` and `AgCVM` instances select a backend directly.
+- `host.py` defines Python callback signatures. `arena.py` provides optional scoped cleanup. Existing `aglang.vm`, `aglang.interpreter`, `aglang.memory` and `aglang.runtime_limits` imports remain compatibility shims.
 
 ### Type qualifiers
 
@@ -91,32 +92,29 @@ for bounds, pointer arithmetic, and the VM's logical sizes.
 
 ### Embedding in Python
 
-The entry point is deliberately fixed at `int main()` with no parameters. It
-returns the integer result of one execution step. Environment state and actions
-are supplied through explicitly registered host modules and injected functions;
-the host owns scheduling and persists state between steps. Structures and arrays
-remain available to ordinary functions and typed host calls, but do not cross
-the `main` boundary. The LLM example host follows the same entry contract.
-
-An embedded script can omit `main`. Compile it once, bind a source function,
-and call it from Python whenever the application needs a decision:
+Python owns the environment, scheduling, and I/O. Compile the script once and
+call a named AgLang function whenever the sandbox needs a decision. The same
+`HostModule` can publish both structure layouts and typed Python callbacks;
+one virtual `#include` makes both available to AgLang. No duplicate structure
+declaration, JSON round trip, or `main` is required for embedding. The CLI and
+`aglang.run()` still use a parameterless `int main()` for standalone execution.
 
 ```python
 import aglang
 
 integer = aglang.AgType.int()
-engine = aglang.HostModule({}, {
-    "nearest_target": aglang.HostFunction((), integer, lambda: 42),
+observation = aglang.AgType.struct("Observation")
+engine = aglang.HostModule(structs={"Observation": {"hp": integer}}, functions={
+    "nearest_target": aglang.HostFunction((observation,), integer, lambda obs: 42),
 })
 program = aglang.compile('''
     #include <engine.h>
-    struct Observation { int hp; }
     struct Decision { int target; bool retreat; }
     Decision decide(Observation obs) {
-        return (Decision){ .target = nearest_target(), .retreat = obs.hp < 20 };
+        return (Decision){ .target = nearest_target(obs), .retreat = obs.hp < 20 };
     }
 ''', modules={"engine": engine})
-decide = program.function("decide", params=(aglang.AgType.struct("Observation"),),
+decide = program.function("decide", params=(observation,),
                           returns=aglang.AgType.struct("Decision"))
 assert decide({"hp": 18}) == {"target": 42, "retreat": True}
 assert decide({"hp": 35}) == {"target": 42, "retreat": False}

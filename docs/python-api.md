@@ -35,6 +35,11 @@ explicit VM even when a particular instance contains `NULL`.
 
 ## Virtual headers
 
+Publish structure layouts in `HostModule.structs` and typed callbacks in
+`HostModule.functions`. A single include exposes both: AgLang can use a host
+structure as a parameter and pass it to a Python callback without redeclaring
+it. By-value structures cross the boundary as dictionaries in both directions.
+
 Register `modules={"tools": tools}` in Python and write `#include <tools.h>`
 on its own line in AgLang, without a trailing semicolon. The `.h` suffix is
 only part of the AgLang directive. Repeated includes are ignored. No physical
@@ -114,6 +119,8 @@ and a callable. Python annotations alone do not register a signature.
 before using them in host fields. Register only the modules a script needs.
 
 ## Building signatures
+
+High-level calls through `AgProgram.function()` and `aglang.run()` prefer the C runtime. If C cannot build or translate the checked program, they use the Python runtime. Errors after C execution begins are returned as-is and are not retried. `AgProgram.create_vm()` and `AgVM` explicitly select the Python backend; `AgCVM` explicitly selects C.
 
 `AgProgram.create_vm()` returns an `AgVM`. Use `AgType` objects for
 `HostFunction` declarations and exact `params` and `returns` checks.

@@ -1,13 +1,13 @@
 # AGLang
 
-AgLang 是一种面向虚拟环境中智能体的沙箱语言，旨在让决策算子易于编写、执行和演进。
+AgLang 是一门面向虚拟环境的 **Agent Sandbox Language（智能体沙箱语言）**。它的出发点是让 Agent 能编写、测试和迭代决策逻辑，而不必让这些逻辑直接访问宿主环境。脚本能看到什么、能做什么，由宿主显式授权；Agent 可以用熟悉的 C 风格语法编写决策。
 
 AgLang 致力于降低智能体决策逻辑的复杂度，使智能体演化更可靠：
 
 - **无需智能体管理复杂的开发工具链**：智能体在平台提供的稳定执行环境中编写、测试和运行决策逻辑，无需安装编译器、切换语言版本或管理依赖与配置。这样可以避免智能体修改开发环境导致的工具链冲突，也避免代码回滚后与当前工具链或依赖环境不匹配。
 - **轻量执行**：小型运行时降低启动、部署和执行开销。
 - **执行可控**：通过明确的能力接口和资源限制，约束决策逻辑与环境的交互。
-- **环境集成简单**：通过一致的接口连接决策逻辑与虚拟环境，便于测试和执行。
+- **Python 与 AgLang 双向衔接**：既方便为 AgLang 配置与环境交互的 API，也方便在现有 Python 项目中嵌入 AgLang 决策逻辑。Python 在同一个 `HostModule` 中注册结构体和回调，然后直接调用 AgLang 的具名决策函数；AgLang 可以返回结构化结果，也可以在运行中回调 Python。不需要通过 `main`、命令行或 JSON 来回传输。
 - **低成本恢复与回滚**：小而简单的执行环境减少需要跟踪和恢复的依赖、配置及运行状态，避免未知的环境变化。决策逻辑可以与稳定的执行上下文一同替换或回退，无需重建复杂的开发环境。
 - **LLM友好**: 使用熟悉的 C-style 语法，同时保留静态类型、值语义和受控执行边界，降低模型把语言写成 C++/JavaScript 的概率。
 
@@ -60,7 +60,7 @@ assert not total.valid
 
 ## 从 AgLang 调用 Python
 
-Python 用 `HostFunction` 声明参数类型、返回类型和实现，再用 `HostModule` 公开函数。AgLang 源码必须显式 `import` 对应模块。下面的回调在局部变量有效时修改它。
+Python 用 `HostFunction` 声明参数类型、返回类型和实现，再用 `HostModule` 一起公开函数和结构体。AgLang 通过一条 `#include` 就能使用两者，不需要重复定义 Python 已注册的结构体。下面的回调在局部变量有效时修改它。
 
 Python 注册模块时使用 `modules={"tools": tools}`，键名不带 `.h`。AgLang 在文件顶层单独写一行 `#include <tools.h>`，末尾不加分号。重复包含只生效一次。编译器不读取磁盘文件。
 
@@ -95,7 +95,7 @@ Python 侧使用 `buf = vm.alloc("char", 7)` 分配空间，`buf.write_cstr("你
 
 ## Python 类型声明
 
-`aglang.compile()` 返回 `AgProgram`，`program.create_vm()` 创建 `AgVM`。宿主函数签名使用 `AgType`。`AgType.parse()` 接受不带变量名的类型，结构体名称在具体程序中校验。
+`aglang.compile()` 返回 `AgProgram`。`aglang.run()` 和 `program.function()` 默认优先使用 C runtime；C 无法构建或翻译程序时回退到 Python runtime，C 已开始执行后的错误不会重试。`program.create_vm()` / `AgVM` 显式选择 Python，`AgCVM` 显式选择 C。宿主函数签名使用 `AgType`。`AgType.parse()` 接受不带变量名的类型，结构体名称在具体程序中校验。
 
 ```python
 from aglang import AgType

@@ -138,7 +138,7 @@ class InterpreterTests(unittest.TestCase):
     def test_limits(self):
         for program in ['int main() { return main(); }',
                         'int main() { while (true) {} return 0; }',
-                        'int main() { char text[1000000]; return 0; }']:
+                        'int main() { for (int i = 0; i < 9; i++) free(alloc(char[1000000])); return 0; }']:
             with self.subTest(program=program), self.assertRaisesRegex(AgError, 'limit'):
                 run(program)
 

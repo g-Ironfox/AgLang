@@ -136,7 +136,10 @@ class VMTests(unittest.TestCase):
         with program.create_vm(memory_limit=5) as vm:
             p = vm.function('make')()
             p.write({'data': [97, 98, 99]})
-            with self.assertRaises(AgError): vm.alloc('int')
+            spare = vm.alloc('int', 2)
+            self.assertEqual(len(spare), 2)
+            vm.free(spare)
+            with self.assertRaises(AgError): vm.alloc('int', 3)
             with self.assertRaises(AgError): p.write({'data': [1, 2, 3, 4]})
             self.assertEqual(p.read(), {'data': [97, 98, 99]})
             vm.function('drop')(p)

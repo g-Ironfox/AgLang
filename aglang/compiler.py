@@ -8,11 +8,12 @@ from .errors import AgError
 from .host import HostModule
 from .parser import Parser
 from .types import AgType
-from .vm import AgVM
+from python_runtime.runtime_limits import DEFAULT_MEMORY_LIMIT
+from python_runtime.vm import AgVM
 
 
 class AgProgram:
-    """Checked AgLang source with reusable Python-callable functions."""
+    """Checked AgLang source with backend-dispatched callable functions."""
     def __init__(self, structs, funcs):
         self._structs, self._funcs = structs, funcs
 
@@ -31,15 +32,15 @@ class AgProgram:
 
     def function(self, name: str, *, params: tuple[AgType, ...] | None = None,
                  returns: AgType | None = None) -> Callable[..., object]:
-        """Bind a source function, optionally requiring an exact signature."""
+        """Bind a source function; prefer C and fall back to Python if unavailable."""
         function = self._resolve(name, params, returns)
         checker = Checker(self._structs, self._funcs)
         for ty, _ in function.params: checker.boundary_type(ty)
         checker.boundary_type(function.returns, allow_void=True)
 
         def invoke(*args):
-            with self.create_vm() as vm:
-                return vm._invoke(function, args)
+            from .dispatch import invoke as dispatch
+            return dispatch(self, function, args)
 
         invoke.__name__ = name
         return invoke
@@ -69,7 +70,7 @@ def compile(source: str, *, modules: Mapping[str, HostModule] | None = None,
 
 def run(source: str, *, modules: Mapping[str, HostModule] | None = None,
         libraries: Mapping[str, str] | None = None) -> int:
-    """Execute an AgLang program through its parameterless int main entry point."""
+    """Execute parameterless int main(), preferring C and falling back to Python."""
     program = compile(source, modules=modules, libraries=libraries)
     if "main" not in program._funcs:
         raise AgError("program must define int main(); use compile().function() for embedding")

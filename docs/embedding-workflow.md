@@ -24,7 +24,8 @@ def emit(text: AgRef | None) -> None:
     events.append(text.read_cstr())
 
 
-sandbox = HostModule(structs={}, functions={
+observation = AgType.struct('Observation')
+sandbox = HostModule(structs={'Observation': {'position': AgType.int()}}, functions={
     'emit': HostFunction((AgType.parse('const char *'),), AgType.void(), emit),
 })
 program = compile('''
@@ -35,8 +36,9 @@ struct Decision {
     bool moved;
 };
 
-struct Decision step(int position) {
+struct Decision step(struct Observation obs) {
     emit("step started");
+    int position = obs.position;
     if (position >= 10) {
         return (struct Decision){position, false};
     }
@@ -44,12 +46,12 @@ struct Decision step(int position) {
 }
 ''', modules={'sandbox': sandbox})
 
-step = program.function('step', params=(AgType.int(),), returns=AgType.struct('Decision'))
-assert step(3) == {'next_position': 4, 'moved': True}
+step = program.function('step', params=(observation,), returns=AgType.struct('Decision'))
+assert step({'position': 3}) == {'next_position': 4, 'moved': True}
 assert events == ['step started']
 ```
 
-示例把消息存到列表。接入沙箱时，把 `events.append(...)` 换成宿主的事件发送函数即可。同一份 AgLang 不需要知道接收方是终端、日志系统还是 Agent 界面。回调是同步执行的；Agent 能否在 `step` 返回前看到消息，取决于宿主是否即时转发。注册回调时，`HostFunction` 必须显式声明参数和返回类型，Python 类型注解不能替代它。
+`Observation` 的布局由 Python 注册，AgLang 直接使用；`Decision` 由 AgLang 定义，Python 直接收到字典。两端通过同一套类型规则传值，不需要序列化。示例把消息存到列表；接入沙箱时，换成宿主的事件发送函数即可。回调是同步执行的，Agent 能否在 `step` 返回前看到消息，取决于宿主是否即时转发。`HostFunction` 的参数和返回类型必须显式声明，Python 类型注解不能替代注册。
 
 ## 选择入口和状态模型
 

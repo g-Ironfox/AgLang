@@ -18,7 +18,7 @@ This guide covers the C-style AgLang language: `int`, `bool`, `char`, C-style ar
 10. [Control flow](#control-flow)
 11. [Built-in functions](#built-in-functions)
 12. [Execution and errors](#execution-and-errors)
-13. [Language boundaries](#language-boundaries)
+13. [Differences from C](#differences-from-c)
 
 ## A complete program
 
@@ -51,29 +51,9 @@ int main() {
 }
 ```
 
-The program returns `70` to its host. `spend_energy` returns a new state; it does not change the argument supplied by its caller.
-
-Standalone programs require an entry point declared as `int main()`. It accepts
-no parameters and must return an `int`; this is the stable engine boundary.
-Environment state and actions are obtained through explicitly authorized host
-functions, not through entry-point arguments. The host owns scheduling and
-persists any state it needs between invocations. Each invocation starts a fresh
-interpreter, while authorized host effects remain external to the language's
-value semantics.
-
-Use `run(source, modules=...)` in Python. The result is the integer returned by
-`main`; the CLI prints it as JSON. Structures and arrays remain available for
-ordinary functions and for typed host-module calls, but they do not cross the
-entry boundary.
-
-An embedded module may omit `main`. Python can load it with
-`aglang.compile(source, modules=...)` and bind a named source function with
-`program.function(name)` for value-only signatures. To share pointers across
-calls, create a VM with `program.create_vm()` and bind `vm.function(name)`.
-Both directions map structures to dictionaries and fixed array fields to lists. Array parameters use pointers. Copying
-an aggregate copies its pointer fields while preserving their targets. Each
-call from Python starts with its own execution budget. See the
-[Python embedding guide](python-api.md) for examples and ownership rules.
+The program returns `70`. `spend_energy` takes its argument by value and returns
+the updated state. Standalone programs start at `int main()` or `int main(void)`.
+`main` takes no parameters and returns an `int`.
 
 ## Source code
 
@@ -104,15 +84,12 @@ The built-ins `strlen` and `strcmp` and internal type names `Array`, `Pointer`, 
 
 Block comments do not nest. Whitespace outside strings separates tokens but does not otherwise change meaning.
 
-Use `#include <engine.h>` on its own line at file scope before using any
-of the module's declarations. Python registers the module with
-`modules={"engine": engine}`. The name before `.h` is an ASCII identifier.
-Repeated includes of the same header have no effect. Unknown modules fail at
-compile time. Declarations are type-checked and host results are validated
-at runtime. Use `#include "utils.h"` for AgLang source supplied as `libraries={"utils": source}`.
-Libraries may include other headers but cannot define `main`. Declarations enter
-the same namespace at the include site. Cycles are errors. Neither header form
-opens files, accepts paths, loads Python packages, or expands macros.
+Write `#include <engine.h>` for an external module and `#include "utils.h"` for
+an AgLang source library. Both directives go on their own line at file scope.
+The name before `.h` is an ASCII identifier. Declarations enter the current
+namespace at the include site. Each header is included once. Unknown headers
+and circular includes are compile-time errors. Libraries may include other
+headers; `main` belongs in the root source.
 
 Variable declarations, assignments, function-call statements, returns, and structure field declarations end with `;`. Function definitions, structure definitions, and control-flow blocks do not take a trailing semicolon. Braces are optional for a single control-flow statement, as in C.
 
@@ -175,9 +152,9 @@ Use `T *p` for a typed pointer, `&x` to take an address, `*p` to read or write t
 
 `alloc(T)` allocates one AgLang heap object. Its initial value is `0`, `false`, a zero byte, a recursively initialized array, `NULL` for pointers, or a structure whose fields are initialized by these same rules. `free(p)` requires a live heap base pointer whose target is unqualified; `free(NULL)` does nothing. Freeing an object invalidates all aliases, including pointers to its fields. A local address expires when its scope exits. Directly returning a local address is rejected statically; any indirect escape still leaves a dangling pointer. Null and dangling dereferences are runtime errors.
 
-Pointers compare by location identity, even after the location expires. A new allocation never revives an old address. Each VM owns its heap. `run()` and `program.function()` create a temporary VM per invocation. The latter rejects pointers anywhere in its public signature. `vm.function()` and typed host callbacks exchange pointers as `AgRef` and `NULL` as `None`, including inside aggregate values. Each reference must belong to the same live VM and match the declared target type.
-
-A Python allocation lives until `vm.free()` or VM shutdown. The optional `aglang.arena.Arena` helper tracks ordinary Python allocations and calls `vm.free()` on any still live at scope exit. AgLang can free only its own heap allocations. Exiting a VM releases all remaining allocations. Each invocation has a fresh execution budget and shares the VM's live storage budget. Errors do not roll back writes or automatically release persistent allocations.
+Pointers compare by location identity, even after the location expires. A new
+allocation never revives an old address. Each VM owns its heap and releases the
+remaining allocations when it closes.
 
 ### Pointer lifetime example
 
@@ -424,7 +401,7 @@ first element. `p[i]` checks the resulting position.
 the size of the entire array. Inside `sum` above, `sizeof(values)` is the size
 of a pointer. `sizeof(int[2][3])` equals `6 * sizeof(int)`.
 
-The VM defines logical byte sizes independently of Python object sizes.
+`sizeof` reports the language's logical byte sizes.
 `bool` and `char` take one byte each. `int` and `float` take four bytes. `double`, `long`, `long long` and pointers take eight bytes.
 A structure sums its field sizes without padding, with a minimum of one byte.
 These sizes do not affect the execution and allocation budgets.
@@ -614,13 +591,12 @@ This program returns `7`. There are no built-in printing, parsing, numeric conve
 
 ## Execution and errors
 
-### Host integration
+### External functions
 
-AgLang runs inside a host environment. The host supplies the source-loading and execution interface; this guide does not prescribe a command-line tool or installation command.
-
-Environment interaction is available only through explicitly authorized host functions. The host publishes each function's name, parameter types, return type, and behavior. Such functions become available after their header is included, cannot be redeclared, and are called using ordinary function-call syntax. Source code cannot declare or grant itself a host capability.
-
-Host function arguments and returned values must match their published types. An unauthorized call, invalid host result, or failed host operation stops execution with an explicit error rather than supplying a default value. Host calls are not rolled back automatically: an earlier successful external operation may remain visible even if a later statement fails.
+An external module declares functions with parameter and return types. After
+including its header, call them with ordinary function-call syntax. A failed
+external call or an invalid result is a runtime error. Effects of earlier
+calls remain in effect if a later operation fails.
 
 ### Resource limits
 
@@ -652,18 +628,17 @@ This program passes type checking but fails at runtime because index `1` is outs
 
 There are no language-level exception handlers or recovery expressions. Validate inputs and guard operations before executing them; runtime errors propagate to the host.
 
-## Language boundaries
+## Differences from C
 
-AgLang uses a function-oriented C-style model, not an object-oriented language. Functions transform values; mutable local variables, array/field updates, and authorized host effects remain available. Higher-order functions and closures are not part of this version. Includes are limited to host-registered modules and source libraries; arbitrary source files, packages, and dynamic loading are not supported.
-
-The following features are not supported:
-
-- Classes, methods, inheritance, interfaces, or operator overloading.
-- Variable-length arrays, raw addresses, `void *`, or function pointers.
-- Tuples or union types.
-- User-defined generics, function overloading, function values, or anonymous functions.
-- Global mutable state, source-file imports, packages, macros, or dynamic loading.
-- Exceptions, threads, asynchronous syntax, or unrestricted system access.
-- Raw address casts.
-
-Keep reusable behavior in functions, represent related data with structures, and use mutable locals deliberately.
+| Topic | AgLang | C |
+| --- | --- | --- |
+| `int n;` inside a function | Initializes `n` to zero. | An uninitialized automatic `n` has an indeterminate value. |
+| Jump past a local initializer | `goto` and `case` skip the initializer. On entry to a scope, a skipped local starts at its zero value. | The initializer is skipped; an automatic local does not get a zero value. |
+| `char` and integer widths | Plain `char` is an unsigned byte. Integer widths follow LP64. | Plain `char` signedness and integer widths depend on the implementation. |
+| `sizeof(struct S)` | Sums field sizes without padding, with a minimum of one byte. | Includes any padding required by the implementation's layout. |
+| Signed overflow and invalid access | Signed overflow, out-of-bounds access, and dereferencing an expired pointer raise runtime errors. | These operations have undefined behavior. |
+| Null pointer | Write `NULL`. | An integer constant expression equal to zero can also initialize a null pointer. |
+| Declarations | Fixed-size arrays, typed object pointers, and local variables. | Also supports `void *`, function pointers, unions, file-scope objects, and static locals. Variable-length array support depends on the C version and implementation. |
+| `#include` | Imports declarations from a named external module or AgLang source library. | A preprocessor directive that includes source text. |
+| Standard I/O | External modules can provide I/O functions. There is no built-in `printf`. | The hosted C standard library provides `printf` and standard streams. |
+| Standalone entry | `int main()` or `int main(void)`, with no parameters. | Hosted programs can also define `main` with `argc` and `argv`. |
